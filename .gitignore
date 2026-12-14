@@ -1,0 +1,30 @@
+# Playwright CLI oturum çıktıları (anlık görüntüler, konsol kayıtları)
+.playwright-cli/
+playwright-report/
+test-results/
+
+# Geçici test / debug çıktıları
+smoke_out/
+*.log
+*.tmp
+*.bak
+tools/_protected_bak/
+
+# Oyuncu kayıt dışa aktarımları (oyun kayıtları tarayıcının localStorage'ında tutulur; dosyaya dökülmüşse depoya girmesin)
+*.sav
+saves/
+
+# Yerel yapay zekâ / editör ayarları
+.claude/settings.local.json
+.vscode/
+.idea/
+*.code-workspace
+
+# İşletim sistemi
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Bağımlılık / önbellek (proje bağımlılıksızdır; yanlışlıkla oluşursa)
+node_modules/
+.cache/

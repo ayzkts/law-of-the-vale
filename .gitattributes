@@ -1,0 +1,4 @@
+# Metin dosyaları depoda ve çalışma kopyasında LF kalır (dosyalar LF ile yazıldı; Windows checkout'ta CRLF'ye çevrilmesin)
+* text=auto eol=lf
+*.jpg binary
+*.png binary

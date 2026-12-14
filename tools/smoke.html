@@ -1,0 +1,2161 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>smoke</title>
+<link rel="stylesheet" href="../style.css">
+<script>
+  window.LV_TEST = true;
+  window.__R = { errors: [], checks: [], info: {} };
+  (function () {
+    const R = window.__R;
+    const oe = console.error;
+    console.error = function () {
+      R.errors.push(Array.prototype.map.call(arguments, (x) => (x && x.stack) || String(x)).join(' '));
+      oe.apply(console, arguments);
+    };
+    window.addEventListener('error', (e) => {
+      R.errors.push('onerror: ' + ((e.error && e.error.stack) || e.message || (e.target && e.target.src ? 'load fail ' + e.target.src : '?')));
+    }, true);
+  })();
+</script>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="hud"></div>
+<pre id="report">PENDING</pre>
+<script src="../js/config.js"></script>
+<script src="../js/utils.js"></script>
+<script src="../js/input.js"></script>
+<script src="../js/entity.js"></script>
+<script src="../js/physics.js"></script>
+<script src="../js/particles.js"></script>
+<script src="../js/audio.js"></script>
+<script src="../js/world.js"></script>
+<script src="../js/lighting.js"></script>
+<script src="../js/combat.js"></script>
+<script src="../js/elements.js"></script>
+<script src="../js/nav.js"></script>
+<script src="../js/entities.js"></script>
+<script src="../js/wanted.js"></script>
+<script src="../js/puzzles.js"></script>
+<script src="../js/quests.js"></script>
+<script src="../js/story.js"></script>
+<script src="../js/sidequests.js"></script>
+<script src="../js/explore.js"></script>
+<script src="../js/weather.js"></script>
+<script src="../js/progression.js"></script>
+<script src="../js/inventory.js"></script>
+<script src="../js/wildlife.js"></script>
+<script src="../js/ui.js"></script>
+<script src="../js/save.js"></script>
+<script src="../js/main.js"></script>
+<script>
+(function () {
+  const R = window.__R;
+  const out = () => { document.getElementById('report').textContent = 'REPORT_BEGIN\n' + JSON.stringify(R, null, 1) + '\nREPORT_END'; };
+  function check(name, fn) {
+    // P2.3: kalıcı ceza borcu testler arası sızmasın (kasaba ödeme talebi başka testleri aranmaya sokmasın)
+    const g0 = window.LV && LV.game;
+    if (g0 && g0.justice && !/^justice/.test(name)) { g0.justice.bounty = 0; g0.justice.rep = 0; g0.justice.demand = null; }
+    check.cur = name;
+    const pre = ptrace(g0);
+    try {
+      const v = fn();
+      R.checks.push({ name, ok: !!v, v: (typeof v === 'number' || typeof v === 'string') ? v : undefined });
+    } catch (e) {
+      R.checks.push({ name, ok: false, err: String((e && e.stack) || e).slice(0, 600) });
+    }
+    // Oyuncu durumu izi (yalnız olağandışıysa): testler arası durum kirliliğini yakalamak için
+    const post = ptrace(g0), last = R.checks[R.checks.length - 1];
+    if (post && (post.dead || post.st !== 'play' || post.burn > 0 || post.hp < post.max * 0.35 || post.wl > 0)) {
+      (R.info.ptrace = R.info.ptrace || []).push({ i: R.checks.length - 1, ok: last.ok, pre, post, hits: (R.info._hits || []).slice(-4) });
+    }
+    R.info._hits = [];
+  }
+  function ptrace(g) {
+    const p = g && g.player; if (!p) return null;
+    return { hp: Math.round(p.hp), max: Math.round(p.maxHp), dead: !!p.dead, burn: +(p.burning || 0).toFixed(2), st: g.state,
+      wl: g.wanted ? g.wanted.level : 0, x: Math.round(p.x), y: Math.round(p.y), inv: +(p.invuln || 0).toFixed(1), mt: !!p.mount };
+  }
+  function run() {
+    const mods = ['World', 'Lighting', 'Entities', 'Wanted', 'Combat', 'Elements', 'Quests', 'UI', 'Audio'];
+    R.info.modules = mods.filter((m) => !window.LV || !LV[m]).map((m) => 'MISSING ' + m);
+    const G = LV.game, I = LV.Input;
+    if (!G || !G.player) { R.errors.push('boot failed: no game.player'); return out(); }
+    // oyuncuya gelen hasar kaydı (ptrace için; check başına sıfırlanır)
+    G.events.on('damage', (d) => { if (d && d.target === G.player && d.amount > 0) (R.info._hits = R.info._hits || []).push({ k: d.kind, a: +d.amount.toFixed(1), s: d.source ? (d.source.type || '?') : null, hp: Math.round(G.player.hp) }); });
+    const step = (n = 1) => { for (let i = 0; i < n; i++) G.tick(1 / 60); };
+    const aim = (x, y) => { const c = G.camera; I.mouse.x = (x - c.x - c.ox) * c.zoom / c.dpr; I.mouse.y = (y - c.y - c.oy) * c.zoom / c.dpr; };
+    const stepAim = (n, x, y) => { for (let i = 0; i < n; i++) { aim(x, y); G.tick(1 / 60); } };
+    const tap = (code) => { I.simulateKey(code, true); step(1); I.simulateKey(code, false); step(1); };
+    const P = () => G.player;
+    const tp = (x, y) => {
+      const p = P();
+      if (p.mount) { I.simulateKey('KeyE', true); step(1); I.simulateKey('KeyE', false); step(1); }
+      p.x = x; p.y = y; p.vx = 0; p.vy = 0; G.snapCamera(); step(2);
+    };
+    const find = (pred) => G.entities.find((e) => !e.remove && !e.dead && pred(e));
+    const heal = () => { const p = P(); p.hp = p.maxHp; p.mana = p.maxMana; p.stamina = p.maxStamina; };
+    const T = LV.CFG.TILE;
+    // P3.10/2 test yalıtımı: yan görev verenler önceki testlerde (yangın vb.) rastgele ölebilir → başta saklanır, yan görev testinde diriltilir
+    const KEEP = { sevim: G.entities.find((e) => e.type === 'villager' && e.jobIdx === 4), cap: G.entities.find((e) => e.type === 'guard' && e.captain) };
+    const keepAlive = (e) => {
+      if (!e) return;
+      R.info.revived = R.info.revived || [];
+      if (e.dead || e.remove || G.entities.indexOf(e) < 0) { R.info.revived.push(e.type + (e.jobIdx !== undefined ? '#' + e.jobIdx : '')); e.dead = false; e.remove = false; e.hp = e.maxHp; e.solid = true; e.panicT = 0; e.burning = 0; e.stun = 0; if (G.entities.indexOf(e) < 0) G.add(e); }
+    };
+    // D3 izi: görev verenlerin (Sevim, yüzbaşı) aldığı hasar — hangi test, ne türde, kaynak, uzak (LOD) mı
+    G.events.on('damage', (d) => {
+      if (!d || !(d.amount > 0) || (d.target !== KEEP.sevim && d.target !== KEEP.cap)) return;
+      const v = d.target, a = (R.info.keepHits = R.info.keepHits || []);
+      if (a.length < 40) a.push({ w: v === KEEP.sevim ? 'sev' : 'cap', c: check.cur, k: d.kind, a: +d.amount.toFixed(1), s: d.source ? (d.source.type || '?') : null, hp: Math.round(v.hp),
+        tx: (v.x / T) | 0, ty: (v.y / T) | 0, far: LV.Nav && LV.Nav.isFar ? LV.Nav.isFar(G, v) : null, h: +G.time.hours.toFixed(1) });
+      if (v.hp <= 0 || v.dead) (R.info.keepDied = R.info.keepDied || []).push((v === KEEP.sevim ? 'sev@' : 'cap@') + check.cur);
+    });
+
+    R.info.entities = G.entities.length;
+    R.info.types = G.entities.reduce((m, e) => { m[e.type] = (m[e.type] || 0) + 1; return m; }, {});
+
+    check('start → play', () => { G.start(); step(30); return G.state === 'play'; });
+    check('render/UI frame ok', () => { step(5); return true; });
+
+    check('walk right moves player', () => {
+      const x0 = P().x; I.simulateKey('KeyD', true); step(40); I.simulateKey('KeyD', false); step(5);
+      return P().x > x0 + 40;
+    });
+    check('dash', () => { heal(); const s0 = P().stamina; I.simulateKey('KeyD', true); tap('ShiftLeft'); step(10); I.simulateKey('KeyD', false); return P().stamina < s0; });
+
+    check('attack villager → wanted', () => {
+      heal();
+      const v = find((e) => e.type === 'villager');
+      if (!v) throw new Error('no villager');
+      tp(v.x - 26, v.y);
+      for (let i = 0; i < 4; i++) { aim(v.x, v.y); I.simulateMouse(true); step(1); I.simulateMouse(false); step(25); tp(v.x - 26, v.y); }
+      R.info.villagerHp = v.hp + '/' + v.maxHp;
+      R.info.wantedAfterAssault = G.wanted && G.wanted.level;
+      return G.wanted && G.wanted.level > 0;
+    });
+    check('guards react (wanted persists 3s)', () => { heal(); step(180); heal(); return G.wanted.level > 0; });
+    check('wanted reset', () => { LV.Wanted.reset(G); step(2); return G.wanted.level === 0; });
+
+    check('fireball ignites dry grass', () => {
+      heal();
+      const w = G.world, DG = w.T.DRYGRASS;
+      let tx = -1, ty = -1;
+      for (let y = 4; y < w.h - 4 && tx < 0; y++) for (let x = 4; x < w.w - 4; x++) {
+        if (w.tileAt(x, y) === DG && w.tileAt(x - 3, y) !== w.T.WATER && !w.isSolid(x - 4, y) && !w.isSolid(x - 3, y)) { tx = x; ty = y; break; }
+      }
+      if (tx < 0) throw new Error('no DRYGRASS tile');
+      const gx = tx * T + 16, gy = ty * T + 16;
+      tp(gx - 110, gy);
+      aim(gx, gy); I.simulateKey('Digit1', true); stepAim(1, gx, gy); I.simulateKey('Digit1', false); stepAim(60, gx, gy);
+      const st = LV.Elements.stats(G);
+      R.info.fireAfter1s = st;
+      tp(gx - 600, gy - 600); step(120);
+      R.info.fireAfter3s = LV.Elements.stats(G);
+      return st.fireCells > 0;
+    });
+
+    check('telekinesis lift + throw', () => {
+      heal();
+      const rock = find((e) => e.type === 'rock' && e.liftable);
+      if (!rock) throw new Error('no liftable rock');
+      tp(rock.x - 90, rock.y);
+      I.simulateKey('Digit2', true); stepAim(30, rock.x, rock.y);
+      const carrying = LV.Elements.stats(G).carrying;
+      stepAim(20, P().x + 200, P().y - 40);
+      const x0 = rock.x, y0 = rock.y;
+      I.simulateKey('Digit2', false); stepAim(1, P().x + 400, P().y);
+      const sp = Math.hypot(rock.vx, rock.vy);
+      step(30);
+      R.info.tk = { carrying, throwSpeed: Math.round(sp), moved: Math.round(Math.hypot(rock.x - x0, rock.y - y0)) };
+      return carrying && sp > 300;
+    });
+
+    check('barrel explodes from fireball', () => {
+      heal();
+      const b = find((e) => e.type === 'barrel' && e.explosive);
+      if (!b) throw new Error('no barrel');
+      const bx = b.x, by = b.y;
+      // açık bir atış hattı ara
+      // final M-4: varil kampta; hatta duran haydut ateş topunu (doğru olarak) önce yakaladı → aktörsüz hat tercih edilir (dünya değiştirilmez)
+      const segD = (e, x0, y0) => { const vx = bx - x0, vy = by - y0, t = Math.max(0, Math.min(1, ((e.x - x0) * vx + (e.y - y0) * vy) / (vx * vx + vy * vy))); return Math.hypot(e.x - x0 - vx * t, e.y - y0 - vy * t); };
+      const actors = G.entities.filter((e) => !e.dead && !e.remove && e.kind === 'actor' && e !== P() && e !== b);
+      let px = bx - 120, py = by, first = null, busy = '';
+      for (const [dx, dy] of [[-120, 0], [120, 0], [0, 120], [0, -120], [-90, -90], [90, -90], [-90, 90], [90, 90]]) {
+        if (!(LV.Physics.los(G, bx + dx, by + dy, bx, by) && !G.world.isSolid(Math.floor((bx + dx) / T), Math.floor((by + dy) / T)))) continue;
+        if (!first) first = [bx + dx, by + dy];
+        const blk = actors.filter((e) => segD(e, bx + dx, by + dy) < 34);
+        if (!blk.length) { px = bx + dx; py = by + dy; first = null; break; }
+        busy += blk.map((e) => e.type).join('/') + ';';
+      }
+      if (first) { px = first[0]; py = first[1]; }
+      tp(px, py);
+      I.simulateKey('Digit1', true); stepAim(1, bx, by); I.simulateKey('Digit1', false); stepAim(90, bx, by);
+      R.info.barrel = { dead: b.dead, remove: b.remove, burning: b.burning, busy, mana: Math.round(P().mana) };
+      return b.dead || b.remove;
+    });
+
+    check('mount horse + ride + dismount', () => {
+      heal();
+      const h = find((e) => e.type === 'horse' && !e.rider);
+      if (!h) throw new Error('no horse');
+      // padokta atlar yan yana: oyuncu bu atın E hedefi olduğu yandan yaklaşır (yanlış ata binmez)
+      let side = 0;
+      for (let k = 0; k < 8; k++) { const a = Math.PI + k * Math.PI / 4; tp(h.x + Math.cos(a) * (h.r + 16), h.y + Math.sin(a) * (h.r + 16)); if (P().findInteract(G) === h) { side = 1; break; } }
+      tap('KeyE'); step(2);
+      const mounted = P().mount === h;
+      I.simulateKey('KeyW', true); step(60); const sp = Math.hypot(h.vx, h.vy); I.simulateKey('KeyW', false);
+      I.simulateKey('KeyD', true); step(30); I.simulateKey('KeyD', false); step(30);
+      tap('KeyE'); step(2);
+      R.info.horse = { mounted, side, speed: Math.round(sp), after: !!P().mount };
+      LV.Wanted.reset(G);
+      return mounted && sp > 80 && !P().mount;
+    });
+
+    check('cart drive', () => {
+      heal();
+      const c = find((e) => e.type === 'cart' && !e.rider);
+      if (!c) throw new Error('no cart');
+      tp(c.x - c.r - 16, c.y);
+      tap('KeyE'); step(2);
+      const mounted = P().mount === c;
+      I.simulateKey('KeyW', true); step(60); const sp = Math.hypot(c.vx, c.vy); I.simulateKey('KeyW', false); step(10);
+      tap('KeyE'); step(2);
+      LV.Wanted.reset(G);
+      R.info.cart = { mounted, speed: Math.round(sp) };
+      return mounted && sp > 40;
+    });
+
+    check('talk to blacksmith opens dialog', () => {
+      heal();
+      const n = find((e) => e.type === 'npc' && e.npcId === 'blacksmith');
+      if (!n) throw new Error('no blacksmith');
+      tp(n.x, n.y + n.r + 16);
+      R.info.interactTarget = G.interactTarget && G.interactTarget.interactLabel;
+      tap('KeyE'); step(2);
+      const ok = G.state === 'dialog';
+      LV.UI.closeDialog(); step(2);
+      return ok && G.state === 'play';
+    });
+
+    check('accept quests', () => {
+      LV.Quests.accept(G, 'bandits'); LV.Quests.accept(G, 'starstone'); step(5);
+      R.info.quests = G.quests.list.map((q) => q.id + ':' + q.state);
+      return LV.Quests.active(G).length >= 2;
+    });
+
+    check('combat: camp lineup 4 axe / 2 archer / 1 shield, quest total 8', () => {
+      const L = G.entities.filter((e) => e.team === 'bandit' && !e.respawned);
+      const by = (v) => L.filter((e) => e.type === 'bandit' && (e.variant || null) === v).length;
+      R.info.campLineup = { axe: by(null), archer: by('archer'), shield: by('shield'), leader: L.filter((e) => e.leader).length, total: G.quests.banditTotal,
+        xp: L.reduce((s, e) => s + (e.xpValue || (e.leader ? 90 : 25)), 0) };
+      return by(null) === 4 && by('archer') === 2 && by('shield') === 1 && R.info.campLineup.leader === 1 && G.quests.banditTotal === 8;
+    });
+    check('kill bandits → quest ready', () => {
+      // 'blast': kalkanlı haydut önden gelen 'slash'ı tutar (P2.1); burada amaç yalnızca kampı boşaltmak
+      G.entities.filter((e) => e.team === 'bandit' && !e.dead).forEach((e) => LV.Combat.applyDamage(G, e, 9999, { source: P(), kind: 'blast' }));
+      step(30);
+      const q = G.quests.list.find((q) => q.id === 'bandits');
+      R.info.banditQuest = q && q.state;
+      return q && (q.state === 'ready' || q.state === 'done');
+    });
+
+    check('obelisks + star stone', () => {
+      heal();
+      const obs = G.entities.filter((e) => e.type === 'obelisk');
+      R.info.obelisks = obs.length;
+      for (const o of obs) { tp(o.x, o.y + o.r + 18); tap('KeyE'); step(3); if (G.state === 'dialog') { LV.UI.closeDialog(); step(1); } }
+      const s = find((e) => e.type === 'starStone');
+      if (!s) throw new Error('no starStone');
+      tp(s.x, s.y + s.r + 18); tap('KeyE'); step(60);
+      if (G.state === 'dialog') { LV.UI.closeDialog(); step(1); }
+      const q = G.quests.list.find((q) => q.id === 'starstone');
+      R.info.starQuest = q && q.state;
+      return q && (q.state === 'ready' || q.state === 'done');
+    });
+
+    check('night darkness', () => {
+      G.time.hours = 23; step(10);
+      R.info.night = { dark: LV.Lighting.darkness(G), phase: LV.Lighting.phaseName(G), time: LV.Lighting.timeString(G) };
+      return LV.Lighting.darkness(G) > 0.4;
+    });
+
+    check('perf: town at night (ms/frame incl. render)', () => {
+      heal();
+      const s = G.world.spawns.player; tp(s.x, s.y);
+      step(10);
+      const t0 = performance.now(); step(120); const ms = (performance.now() - t0) / 120;
+      R.info.msPerFrameTownNight = +ms.toFixed(2);
+      return ms < 16;
+    });
+
+    check('perf: big fire', () => {
+      const w = G.world, DG = w.T.DRYGRASS;
+      let n = 0;
+      for (let y = 0; y < w.h && n < 40; y += 3) for (let x = 0; x < w.w && n < 40; x += 3) if (w.tileAt(x, y) === DG) { LV.Elements.ignite(G, x * T + 16, y * T + 16, null); n++; }
+      const p = P(); p.invuln = 999;
+      step(60);
+      const t0 = performance.now(); step(120); const ms = (performance.now() - t0) / 120;
+      R.info.msPerFrameBigFire = +ms.toFixed(2);
+      R.info.bigFire = LV.Elements.stats(G);
+      p.invuln = 0;
+      return ms < 16;
+    });
+
+    check('progress: kills + regions gave XP', () => {
+      const P2 = G.progress;
+      R.info.progressAfterPlay = { level: P2.level, xp: P2.xp, points: P2.points, regions: Object.keys(P2.regions) };
+      return P2 && (P2.level > 1 || P2.xp > 0) && Object.keys(P2.regions).length >= 2;
+    });
+    check('progress: level up (+point, +stats, full heal)', () => {
+      const p = P(), P2 = G.progress, L = P2.level, pts = P2.points, hp = p.maxHp;
+      p.hp = 10;
+      const n = LV.Progression.grant(G, LV.Progression.xpToNext(L) - P2.xp, { reason: 'smoke' });
+      return n === 1 && P2.level === L + 1 && P2.points === pts + 1 && p.maxHp === hp + 8 && p.hp === p.maxHp;
+    });
+    check('progress: learn rules + mods applied', () => {
+      const p = P(), P2 = G.progress;
+      P2.points += 6;
+      const lockedTier2 = P2.level < 3 ? !LV.Progression.canLearn(G, 'ruzgar').ok : true;
+      const reqBlocked = !LV.Progression.canLearn(G, 'karaiz').ok;           // Kor Yüreği 2 ister
+      const ok = ['keskin', 'keskin', 'sabirli', 'durgun', 'dortnala', 'derinnefes'].every((id) => LV.Progression.learn(G, id).ok);
+      const st0 = p.maxStamina;
+      const m = p.mods;
+      // gerçek etki: ateş topu mana bedeli %15 düşmeli
+      heal(); step(20); aim(p.x + 200, p.y); const mana0 = p.mana;
+      const cast = LV.Elements.castFireball(G, p, 0);
+      const spent = mana0 - p.mana;
+      R.info.progressMods = { sword: m.sword, fireCost: m.fireCost, tkMana: m.tkMana, mountSpeed: m.mountSpeed, spent, maxStamina: st0, points: P2.points };
+      step(60);
+      return lockedTier2 && reqBlocked && ok && Math.abs(m.sword - 1.2) < 1e-6 && Math.abs(m.fireCost - 0.85) < 1e-6 && m.tkMana === 0.75 && cast && Math.abs(spent - 14 * 0.85) < 0.01;
+    });
+    check('progress: fire resist reduces fire damage', () => {
+      const p = P();
+      const save = p.mods.resist.fire; p.mods.resist.fire = 0.5; p.invuln = 0; p.hp = p.maxHp;
+      const h0 = p.hp; LV.Combat.applyDamage(G, p, 20, { source: null, kind: 'fire' });
+      const lost = h0 - p.hp; p.mods.resist.fire = save || 0; p.hp = p.maxHp;
+      return Math.abs(lost - 10) < 0.01;
+    });
+    check('progress: skills panel opens/closes (K)', () => {
+      const wasPlay = G.state === 'play';
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyK', bubbles: true }));
+      const opened = G.state === 'skills' && LV.Progression.isOpen() && document.querySelectorAll('.sk-node').length === 16;
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+      return wasPlay && opened && G.state === 'play' && !LV.Progression.isOpen();
+    });
+
+    // ---------------- envanter / ekonomi (P1.3) ----------------
+    const V = LV.Inventory, INV = () => G.inventory;
+    check('inv: start kit + chests/innkeeper placed', () => {
+      R.info.invWorld = { chests: V.chests().map((c) => c.def.id), keeper: !!V.keeper(), equip: INV().equip };
+      return INV().equip.weapon === 'gezgin_kilici' && V.chests().length === 8 && ['kor', 'batik', 'mahzen'].every((id) => V.chests().some((c) => c.def.id === id)) && !!V.keeper() && V.count('merhem') >= 2;
+    });
+    check('inv: equip weapon/armor changes mods', () => {
+      const p = P(), s0 = p.mods.sword, cd0 = p.mods.attackCd;
+      V.add('haydut_pala'); V.add('deri_yelek');
+      const ok1 = V.equip('haydut_pala') && V.equip('deri_yelek');
+      const s1 = p.mods.sword, cd1 = p.mods.attackCd, rs = p.mods.resist.slash || 0;
+      V.add('zincir_zirh'); const lv = G.progress.level; G.progress.level = 1;
+      const blocked = !V.equip('zincir_zirh'); G.progress.level = lv;
+      V.equip('gezgin_kilici'); V.unequip('armor');
+      R.info.invMods = { s0, s1, cd0, cd1, rs, back: p.mods.sword };
+      return ok1 && blocked && Math.abs(s1 / s0 - 1.0) < 1e-6 && Math.abs(cd1 / cd0 - 0.85) < 1e-6 && rs >= 0.12 && Math.abs(p.mods.sword - s0) < 1e-9;
+    });
+    check('inv: buy / sell gold math + stock', () => {
+      const p = P(); p.gold = 200;
+      const st0 = LV.Inventory.SHOPS.borin.base.deri_yelek;
+      const buyOk = V.buy('borin', 'merhem');            // 20
+      const g1 = p.gold;
+      const poor = (p.gold = 5, !V.buy('borin', 'merhem'));
+      p.gold = g1;
+      const sp = V.sellPrice('kehribar'); V.add('kehribar'); V.sell('borin', 'kehribar');
+      const eqSell = !V.sell('borin', 'gezgin_kilici');   // kuşanılı tek kılıç satılamaz
+      R.info.trade = { g1, after: p.gold, sp, st0 };
+      return buyOk && g1 === 180 && poor && sp === 60 && p.gold === 240 && eqSell;
+    });
+    check('inv: chest under rock needs telekinesis, then loots', () => {
+      const c = V.chests().find((x) => x.def.id === 'kaya');
+      const g0 = P().gold;
+      // yürüyerek kayayı itmeye çalış: kaya yerinden oynamamalı
+      const r0 = { x: c.rock.x, y: c.rock.y };
+      tp(c.x, c.y + 60); I.simulateKey('KeyW', true); step(150); I.simulateKey('KeyW', false); step(2);
+      const pinned = Math.hypot(c.rock.x - r0.x, c.rock.y - r0.y) < 2 && c.covered();
+      R.info.rockPinned = { moved: Math.round(Math.hypot(c.rock.x - r0.x, c.rock.y - r0.y)) };
+      c.onInteract(G); const stillShut = !c.opened && pinned;
+      c.rock.x += 120; step(2);
+      c.onInteract(G); step(2);
+      return stillShut && c.opened && V.count('kor_disi') === 1 && P().gold === g0 + 50 && G.inventory.chests.kaya === 1;
+    });
+    check('inv: camp chest locked while leader lives', () => {
+      const c = V.chests().find((x) => x.def.id === 'kamp');
+      const leader = G.entities.find((e) => e.type === 'banditLeader');
+      const alive = leader && !leader.dead && !leader.remove;
+      c.onInteract(G);
+      return alive ? !c.opened : c.opened;   // lider ölüyse açılır
+    });
+    check('inv: Kor Dişi sets targets burning on slash', () => {
+      V.equip('kor_disi');
+      const dummy = { dead: false, remove: false, burning: 0 };
+      G.events.emit('damage', { target: dummy, amount: 5, source: P(), kind: 'slash' });
+      V.equip('gezgin_kilici');
+      return dummy.burning > 2 && dummy.burnSource === P() && !(P().mods.burnOnHit > 0);
+    });
+    check('inv: hotkey 3 heals with salve, shared cooldown', () => {
+      const p = P(); heal(); p.hp = p.maxHp - 50;
+      const n0 = V.count('merhem') + V.count('iksir');
+      tap('Digit3'); const h1 = p.hp; tap('Digit3');
+      const n1 = V.count('merhem') + V.count('iksir');
+      return h1 > p.maxHp - 50 && n1 === n0 - 1;
+    });
+    check('inv: panel opens/closes (I)', () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyI', bubbles: true }));
+      const opened = G.state === 'inventory' && V.isOpen() && document.querySelectorAll('.iv-cell').length > 3;
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyI', bubbles: true }));
+      return opened && G.state === 'play' && !V.isOpen();
+    });
+    check('inv: inn room rest (gold, morning, rested buff)', () => {
+      const p = P();
+      // test yalıtımı: önceki testlerin rastgele yangın/ateş topu suçu aranma bırakabilir; aranan oyuncuyu han tasarım gereği kapıdan çevirir
+      R.info.innPre = { wl: G.wanted.level, dead: !!p.dead, st: G.state, burn: +(p.burning || 0).toFixed(1) }; LV.Wanted.reset(G); p.burning = 0;
+      p.gold = 100; p.hp = 10; G.time.hours = 21; const d0 = G.time.day;
+      V.rest(G, 'room'); if (LV.UI.closeDialog) LV.UI.closeDialog(); G.setState('play'); step(2);
+      const auto = LV.Save.read('auto');
+      R.info.innAuto = !!auto && auto.sections.inventory.rested > 0;
+      const ok = R.info.innAuto && p.gold === 75 && p.hp === p.maxHp && G.time.day === d0 + 1 && Math.abs(G.time.hours - 7) < 0.1 && G.inventory.rested > 0 && p.mods.staminaRegen > 1.29;
+      G.time.hours = 12;
+      return ok;
+    });
+
+    // ---------------- yaşayan dünya (P1.4) ----------------
+    const WL = LV.Wildlife, kill = (e, kind) => LV.Combat.applyDamage(G, e, 9999, { source: P(), kind: kind || 'slash' });
+    const withRand = (v, fn) => { const r = Math.random; Math.random = () => v; try { return fn(); } finally { Math.random = r; } };
+    const calm = () => WL.animals().forEach((a) => { a.burning = 0; a._fireDmg = 0; });   // önceki yangın testinin kalıntısı
+    const nearest = (type) => { const p = P(); let b = null, bd = 1e18; for (const e of G.entities) if (e.type === type && !e.dead && !e.remove) { const d = (e.x - p.x) ** 2 + (e.y - p.y) ** 2; if (d < bd) { bd = d; b = e; } } return b; };
+    check('wild: territories + capped population outside town', () => {
+      const A = WL.animals(), town = G.world.zones.town;
+      const by = A.reduce((m, a) => { m[a.type] = (m[a.type] || 0) + 1; return m; }, {});
+      R.info.wild = { by, terr: WL.territories().map((t) => t.sp + ':' + t.size) };
+      return by.wolf >= 3 && by.deer >= 3 && by.boar >= 2 && A.length <= 26 && A.every((a) => !LV.U.pointInRect(a.x, a.y, town));
+    });
+    check('wild: wolf pack aggroes and bites', () => {
+      LV.Wanted.reset(G); heal(); P().invuln = 0; I.reset(); calm();
+      // önceki testlerin yayılan yangını sınama sırasında kurdu tutuşturabilir; yanan hayvan tasarım gereği rastgele kaçar (i-4: yanan kurt 93 px'te kaldı)
+      let fw = 0; for (; fw < 1500 && LV.Elements.stats(G).fireCells > 0; fw += 30) step(30);
+      R.info.wolfFireWait = fw; heal();
+      // yangından etkilenmemiş (tam canlı) sürüden bir kurt seç
+      const W0 = WL.animals().filter((a) => a.type === 'wolf');
+      // önceki yangın testlerinin rastgele yayılan ateşi: yanmayan, tam canlı sürü seç; oyuncu yanması sayılmasın
+      // 'return' durumundaki kurt (önceki av/kovalamacadan eve dönüyor) tasarım gereği koku almaz → algılayan durumda sürü tercih et
+      const fresh = (o) => o.hp >= o.maxHp && !(o.burning > 0) && o.state !== 'return';
+      const w = W0.find((a) => W0.filter((o) => o.terr === a.terr).every(fresh)) || W0.find((a) => !(a.burning > 0) && a.state !== 'return') || W0.find((a) => !(a.burning > 0)) || W0[0];
+      R.info.wolfPick = W0.map((a) => a.terr.id + ':' + Math.round(a.hp));
+      tp(w.x - 90, w.y); const h0 = P().hp;
+      for (let i = 0; i < 240 && P().hp >= h0; i++) { P().invuln = 0; P().burning = 0; step(1); }
+      const holders = G.entities.filter((e) => LV.Combat.hasToken(e)).map((e) => (e.type) + ':' + e.state + ':' + Math.round(Math.hypot(e.x - P().x, e.y - P().y)));
+      R.info.wolfBite = { h0, h1: Math.round(P().hp), state: w.state, d: Math.round(Math.hypot(w.x - P().x, w.y - P().y)), gs: G.state, burn: w.burning, hp: w.hp, wind: w.windT, cd: +w.attackCD.toFixed(2), holders, blk: P().blocking, inv: P().invuln, pack: WL.animals().filter((a) => a.terr === w.terr).map((a) => a.state + ':' + Math.round(Math.hypot(a.x - P().x, a.y - P().y))) };
+      const ok = P().hp < h0 && (w.state === 'aggro' || w.state === 'flee');
+      heal(); return ok;
+    });
+    check('wild: aggroed wolf paths around a tree screen to reach the player (no safe spot behind trees)', () => {
+      heal(); P().invuln = 0;
+      const W = G.world, ax = 40, ay = 150, saved = [];
+      for (let j = -5; j <= 5; j++) for (let i = -7; i <= 7; i++) { saved.push([ax + i, ay + j, W.tileAt(ax + i, ay + j)]); W.setTile(ax + i, ay + j, W.T.GRASS); }
+      for (let j = -2; j <= 2; j++) W.setTile(ax + 1, ay + j, W.T.TREE);   // 5 karo ağaç perdesi
+      for (const e of G.entities) if ((e.wild || e.team === 'bandit') && !e.dead && !e.remove && Math.hypot(e.x - ax * T, e.y - ay * T) < 900) { e.remove = true; e.dead = true; }   // yalnız düşmanlar; muhafız/köylü yerinde kalır
+      const w = new LV.Wildlife.Animal('wolf', (ax + 3.5) * T, (ay + 0.5) * T, { x: (ax + 3.5) * T, y: (ay + 0.5) * T, r: 400, id: 0, sp: 'wolf' });
+      G.add(w); w.state = 'aggro'; w.actT = 0.65;
+      tp((ax - 1.5) * T, (ay + 0.5) * T); const h0 = P().hp; let f = 0;
+      for (; f < 600 && P().hp >= h0; f++) { P().invuln = 0; P().vx = P().vy = 0; step(1); }
+      R.info.wolfTree = { bit: P().hp < h0, frames: f, d: Math.round(Math.hypot(w.x - P().x, w.y - P().y)), st: w.state };
+      w.remove = true; w.dead = true; for (const [x, y, t] of saved) W.setTile(x, y, t); step(2); heal();
+      return R.info.wolfTree.bit && f < 300;
+    });
+    check('wild: deer flees from player', () => {
+      const d = WL.animals().find((a) => a.type === 'deer' && a.state !== 'flee');
+      tp(d.x - 150, d.y); const d0 = Math.hypot(d.x - P().x, d.y - P().y);
+      step(90);
+      return d.state === 'flee' || Math.hypot(d.x - P().x, d.y - P().y) > d0 + 40;
+    });
+    check('wild: boar warns then charges', () => {
+      heal(); P().invuln = 0;
+      const B0 = WL.animals().filter((a) => a.type === 'boar');
+      const b = B0.find((a) => !(a.burning > 0) && a.state === 'wander') || B0.find((a) => !(a.burning > 0)) || B0[0];
+      // test yalıtımı: domuz hücumu düz hatta gider ve ağaca çarpınca sersemler (tasarım); oyuncuyu hücum hattı açık bir yana koy
+      const side = [[-100, 0], [100, 0], [0, -100], [0, 100], [-70, -70], [70, 70], [-70, 70], [70, -70]].find(([ox, oy]) => LV.Nav.clearLine(b.x, b.y, b.x + ox, b.y + oy, 16)) || [-100, 0];
+      tp(b.x + side[0], b.y + side[1]); const h0 = P().hp; let charged = false;
+      // 420 kare: ıskalanan hücumdan sonra ikinci deneme payı
+      let hist = b.state + '@' + b.terr.id;
+      for (let i = 0; i < 420; i++) { P().invuln = 0; P().burning = 0; P().vx = P().vy = 0; step(1); if (b.state === 'charge') charged = true; if (!hist.endsWith(b.state)) hist += '>' + b.state + ':' + i; if (charged && P().hp < h0) break; }
+      R.info.boar = { charged, hp: Math.round(P().hp), h0, st: b.state, d: Math.round(Math.hypot(b.x - P().x, b.y - P().y)), gs: G.state, sleep: b.dead, hist, pinv: P().invuln, pstun: P().stun, blk: P().blocking };
+      const ok = charged && P().hp < h0; heal(); return ok;
+    });
+    check('wild: hunting loot (sword pelt / fire no pelt) + xp', () => {
+      calm(); const wolves = WL.animals().filter((a) => a.type === 'wolf');
+      const xp0 = G.progress.xp + G.progress.level * 1e4;
+      withRand(0.1, () => kill(wolves[0], 'slash'));
+      const bags = G.entities.filter((e) => e.type === 'loot' && !e.remove && e.item === 'kurt_postu').length;
+      withRand(0.1, () => kill(wolves[1], 'fire'));
+      const bags2 = G.entities.filter((e) => e.type === 'loot' && !e.remove && e.item === 'kurt_postu').length;
+      const xp1 = G.progress.xp + G.progress.level * 1e4;
+      R.info.hunt = { bags, bags2, xpGain: xp1 - xp0 };
+      return bags === 1 && bags2 === 1 && xp1 > xp0;
+    });
+    check('wild: loot saturates when sold same day', () => {
+      V.add('kurt_postu', 3);
+      const p1 = V.sellPrice('kurt_postu'); V.sell('inn', 'kurt_postu');
+      const p2 = V.sellPrice('kurt_postu'); V.sell('inn', 'kurt_postu');
+      const p3 = V.sellPrice('kurt_postu');
+      R.info.glut = [p1, p2, p3];
+      return p1 === 16 && p1 > p2 && p2 > p3 && p3 >= Math.floor(16 * 0.3);
+    });
+    check('wild: territory refills only after delay and out of view', () => {
+      const t = WL.territories().find((x) => x.sp === 'deer');
+      const mine = () => WL.animals().filter((a) => a.terr === t);
+      mine().forEach((a) => kill(a)); step(2);
+      tp(t.x, t.y);                       // bölgenin ortasında dur: gözümüzün önünde doğmamalı
+      const pass = (h) => { for (let i = 0; i < h / 3; i++) { G.time.hours += 3; WL.tick(G); } };
+      pass(30); step(1);
+      const inView = mine().filter((a) => !WL.hidden(a.x, a.y)).length;
+      tp(G.world.spawns.player.x, G.world.spawns.player.y);
+      WL.tick(G); WL.tick(G); WL.tick(G); step(1);
+      R.info.refill = { inView, after: mine().length, size: t.size };
+      return inView === 0 && mine().length > 0;
+    });
+    check('wild: camp refills (no leader, quests kept, hidden)', () => {
+      // 'blast': yeniden dolan kampın kalkanlı çavuşu önden kılıcı (tasarım gereği) savuşturur (bkz. 'kill bandits' kontrolü)
+      R.info.campPre = WL.bandits().filter((b) => b.group === 'camp' && !b.dead).map((b) => (b.sgt ? 'S' : 'b') + ':' + b.state + ':' + +(b.burning || 0).toFixed(1));
+      G.entities.filter((e) => e.team === 'bandit' && !e.dead).forEach((e) => kill(e, 'blast')); step(2);
+      const qs = G.quests.list.map((q) => q.id + ':' + q.state).join();
+      tp(G.world.spawns.player.x, G.world.spawns.player.y);
+      WL.tick(G); const s0 = WL.state().campClearedAt;
+      for (let i = 0; i < 14; i++) { G.time.hours += 3; WL.tick(G); } step(2);
+      const nb = WL.bandits().filter((b) => b.group === 'camp');
+      R.info.camp = { s0, n: nb.length, leaders: G.entities.filter((e) => e.type === 'banditLeader' && !e.dead).length, sgt: nb.filter((b) => b.sgt).length };
+      return s0 !== null && nb.length === 4 && R.info.camp.leaders === 0 && R.info.camp.sgt === 1 && nb.every((b) => b.respawned && WL.hidden(b.x, b.y))
+        && G.quests.list.map((q) => q.id + ':' + q.state).join() === qs;
+    });
+    check('quest: accepted after camp refill targets new occupants', () => {
+      const Q = G.quests, bq = Q.list.find((q) => q.id === 'bandits'), prev = bq.state;
+      const camp = WL.bandits().filter((b) => b.group === 'camp' && !b.dead);
+      bq.state = 'available';
+      LV.Quests.accept(G, 'bandits');
+      const o = bq.objectives[0];
+      const a = { st: bq.state, re: !!Q.reoccupied, p: o.progress, t: o.total, tgt: !!bq.target };
+      camp.forEach((b) => { b.dead = true; }); LV.Quests.update(G, 1);
+      a.after = bq.state;
+      camp.forEach((b) => { b.dead = false; }); bq.state = prev; LV.Quests.update(G, 1);
+      R.info.reoccupied = a;
+      return a.st === 'active' && a.re && a.t === camp.length && a.p === 0 && a.tgt && a.after === 'ready';
+    });
+    check('wild: repeat kills give diminishing xp/gold', () => {
+      const nb = WL.bandits();
+      const a = nb.find((b) => !b.sgt), b2 = nb.filter((b) => !b.sgt)[1];
+      kill(a); const x1 = a.xpValue; kill(b2); const x2 = b2.xpValue;
+      R.info.dim = { x1, x2, g1: +a.goldMul.toFixed(2), g2: +b2.goldMul.toFixed(2) };
+      // xp tam sayıya yuvarlanır (fark 0,6): kesin azalmayı yuvarlanmamış goldMul gösterir
+      return x1 <= 12 && x2 <= x1 && b2.goldMul < a.goldMul;
+    });
+    check('wild: inn sleep jump counts as 3h only', () => {
+      const c0 = WL.clock(); G.time.hours += 23; WL.tick(G);
+      return WL.clock() - c0 <= 3.01;
+    });
+    check('wild: save section roundtrip', () => {
+      const d = LV.Save.serialize(G), w = d.sections.wildlife;
+      const nA = WL.animals().length, nB = WL.bandits().length;
+      WL.animals().forEach((a) => { a.remove = true; }); step(1);
+      LV.Save.apply(G, d); step(2); P().invuln = 0;
+      R.info.wildSave = { animals: w.animals.length, nA, after: WL.animals().length, nB, afterB: WL.bandits().length };
+      return !!w && WL.animals().length === nA && WL.bandits().length === nB;
+    });
+
+    /* ---------------- P2.1 dövüş ---------------- */
+    const C = LV.Combat, temp = [];
+    const A = { x: G.world.spawns.player.x, y: G.world.spawns.player.y };
+    const mk = (x, y, o) => { const b = G.add(new LV.Bandit(x, y, o || {})); temp.push(b); return b; };
+    const clean = () => { temp.forEach((b) => { b.remove = true; C.releaseToken(b); C.clearTelegraph(b); }); temp.length = 0; I.mouse.rdown = false; step(2);
+      const p = P(); heal(); p.invuln = 0; p.stun = 0; p.guardBreakT = 0; p.riposteT = 0; p.blocking = false; };
+    const toward = (x, y, n) => stepAim(n, x, y);
+    // açık yön: oyuncudan 300 px görüş hattı olan ilk açı
+    const openDir = () => { for (let k = 0; k < 24; k++) { const a = k / 24 * Math.PI * 2, x = A.x + Math.cos(a) * 300, y = A.y + Math.sin(a) * 300;
+      if (LV.Physics.los(G, A.x, A.y, x, y) && !G.world.isSolid(Math.floor(x / T), Math.floor(y / T))) return a; } return 0; };
+    const lift = () => { const p = P(); p.x = A.x; p.y = A.y; p.vx = p.vy = 0; };
+
+    check('combat: block cuts frontal hit, drains stamina; back hit is full', () => {
+      LV.Wanted.reset(G); tp(A.x, A.y); heal(); const p = P(); p.stun = 0;
+      const b = mk(A.x + 40, A.y); b.stun = 99;
+      I.mouse.rdown = true; toward(A.x + 100, A.y, 20);           // savuşturma penceresi geçsin
+      const blk = p.blocking, st0 = p.stamina, h0 = p.hp; p.invuln = 0;
+      C.applyDamage(G, p, 20, { source: b, kind: 'slash', kx: -300, ky: 0 });
+      const front = h0 - p.hp, stc = st0 - p.stamina;
+      p.invuln = 0; p.stun = 0; const h1 = p.hp;
+      C.applyDamage(G, p, 20, { source: b, kind: 'slash', kx: 300, ky: 0 });
+      const back = h1 - p.hp;
+      R.info.block = { blk, front: +front.toFixed(1), back: +back.toFixed(1), stc: +stc.toFixed(1) };
+      clean();
+      return blk && front > 0 && front < back * 0.35 && stc > 10;
+    });
+    check('combat: parry negates + staggers; RMB spam opens no window', () => {
+      tp(A.x, A.y); heal(); const p = P(); p.stun = 0;
+      const b = mk(A.x + 40, A.y); b.state = 'aggro';
+      I.mouse.rdown = false; toward(A.x + 100, A.y, 50);
+      I.mouse.rdown = true; toward(A.x + 100, A.y, 1);
+      const win = p.parryT > 0, h0 = p.hp; p.invuln = 0;
+      const hit = C.applyDamage(G, p, 15, { source: b, kind: 'slash', kx: -300, ky: 0 });
+      const parried = !hit && p.hp === h0 && b.stun > 0.8 && p.riposteT > 0;
+      step(8);                                                      // savuşturma hit-stop'u geçsin
+      I.mouse.rdown = false; toward(A.x + 100, A.y, 2); I.mouse.rdown = true; toward(A.x + 100, A.y, 1); const w1 = p.parryT > 0;   // başarı sonrası zincir serbest
+      I.mouse.rdown = false; toward(A.x + 100, A.y, 2); I.mouse.rdown = true; toward(A.x + 100, A.y, 1); const w2 = p.parryT > 0;   // 0,65 sn içinde tekrar: pencere yok
+      R.info.parry = { win, parried, w1, w2, stun: +b.stun.toFixed(2) };
+      clean();
+      return win && parried && w1 && !w2;
+    });
+    check('combat: shield holds front, opens to back/heavy; riposte hits harder', () => {
+      tp(A.x, A.y); heal(); const p = P(); p.facing = 0;
+      const s = mk(A.x + 36, A.y, { variant: 'shield' }); s.attackCD = 99; step(1);   // ızgaraya girsin
+      const hitS = (o) => { s.angle = s._face; s.stun = 0; const h = s.hp; withRand(0.5, () => C.swordAttack(G, p, 0, o)); return +(h - s.hp).toFixed(1); };
+      s._face = Math.PI; const front = hitS({ damage: 20 });
+      s._face = 0; const back = hitS({ damage: 20 });
+      s._face = Math.PI; s.hp = s.maxHp; s.shieldBreakT = 0; const heavy = hitS({ damage: 20, heavy: true }); const broke = s.shieldBreakT > 0;
+      s.remove = true; step(1);
+      const n = mk(A.x + 36, A.y); n.stun = 99; lift(); step(8);   // hit-stop geçsin, ızgaraya girsin; kalkan itkisi oyuncuyu geri itmişti
+      const swing = (rip) => { lift(); n.x = A.x + 36; n.y = A.y; p.facing = 0; p.riposteT = rip ? 1 : 0; p.attackCD = 0; p.comboT = 0; n.hp = n.maxHp; withRand(0.5, () => p.doAttack(G)); return n.maxHp - n.hp; };
+      const plain = swing(false), rip = swing(true);
+      R.info.shield = { front, back, heavy, broke, plain: +plain.toFixed(1), rip: +rip.toFixed(1) };
+      clean();
+      return front === 0 && back > 0 && heavy > 0 && broke && rip > plain * 1.6;
+    });
+    check('combat: red (unblockable) passes block; guard-break opens guard', () => {
+      tp(A.x, A.y); heal(); const p = P(); p.stun = 0;
+      const b = mk(A.x + 40, A.y); b.stun = 99;
+      I.mouse.rdown = false; toward(A.x + 100, A.y, 3); let h = p.hp; p.invuln = 0;
+      C.applyDamage(G, p, 20, { source: b, kind: 'impact', kx: -300, ky: 0 }); const base = h - p.hp;
+      I.mouse.rdown = true; toward(A.x + 100, A.y, 20); heal(); h = p.hp; p.invuln = 0; p.stun = 0;
+      C.applyDamage(G, p, 20, { source: b, kind: 'impact', kx: -300, ky: 0, unblockable: true }); const red = h - p.hp;
+      p.invuln = 0; p.stun = 0; h = p.hp;
+      C.applyDamage(G, p, 20, { source: b, kind: 'impact', kx: -300, ky: 0, guardBreak: true }); const gb = h - p.hp;
+      R.info.unblock = { base: +base.toFixed(1), red: +red.toFixed(1), gb: +gb.toFixed(1), broken: p.guardBreakT > 0, blocking: p.blocking };
+      clean();
+      return Math.abs(red - base) < 0.01 && gb > base * 0.4 && p.guardBreakT <= 0 && R.info.unblock.broken && !R.info.unblock.blocking;
+    });
+    check('combat: archer aims with telegraph, no shot through walls, parried arrow returns', () => {
+      const w = G.world; let spot = null;
+      for (let ty = 8; ty < w.h - 8 && !spot; ty++) for (let tx = 8; tx < w.w - 8; tx++) {
+        if (!w.blocksProjectile(tx, ty)) continue;
+        let ok = true;
+        for (let k = 1; k <= 4 && ok; k++) if (w.isSolid(tx - k, ty) || w.isSolid(tx + k, ty) || w.blocksProjectile(tx - k, ty) || w.blocksProjectile(tx + k, ty)) ok = false;
+        if (ok) { spot = { tx, ty }; break; }
+      }
+      const p = P(), py = (spot.ty + 0.5) * T;
+      tp((spot.tx + 3.5) * T, py); heal(); p.invuln = 0;
+      const a = mk((spot.tx - 2.5) * T, py, { variant: 'archer' });
+      a.angle = 0; a.state = 'attack'; a.windT = 0.01; a.windMax = 0.85;
+      const n0 = C.arrows(); step(1);
+      const noShot = C.arrows() === n0 && a.attackCD > 0 && !LV.Physics.los(G, a.x, a.y, p.x, p.y);
+      a.attackCD = 99; const h0 = p.hp; C.fireArrow(G, a, 0, { dmg: 7 }); step(40);
+      const wallStop = p.hp === h0;
+      a.remove = true; step(1);
+      // açık alanda: nişan göstergesi → ok isabet
+      tp(A.x, A.y); heal(); p.invuln = 0;
+      const d = openDir(), ar = mk(A.x + Math.cos(d) * 220, A.y + Math.sin(d) * 220, { variant: 'archer' });
+      ar.state = 'aggro'; ar.attackCD = 0;
+      let tele = null, hit = false; const h1 = p.hp;
+      for (let i = 0; i < 120 && !hit; i++) { lift(); step(1); const g = C.telegraphOf(ar); if (g && !tele) tele = { shape: g.shape, danger: g.danger }; hit = p.hp < h1; }
+      // savuşturma: ok yaklaşınca blok kaldır → ok okçuya döner
+      heal(); ar.attackCD = 99; ar.stun = 0; I.mouse.rdown = false; toward(ar.x, ar.y, 45);
+      const hA = ar.hp; C.fireArrow(G, ar, Math.atan2(p.y - ar.y, p.x - ar.x), { dmg: 7 });
+      const arr = C.arrowList().find((q) => q.alive && q.owner === ar && q.stuck <= 0);
+      let refl = false;
+      for (let i = 0; i < 90; i++) { lift(); if (arr && Math.hypot(arr.x - p.x, arr.y - p.y) < 70) I.mouse.rdown = true; toward(ar.x, ar.y, 1); if (arr && arr.owner === p) refl = true; if (ar.hp < hA) break; }
+      R.info.archer = { noShot, wallStop, tele, hit, refl, archerHurt: ar.hp < hA };
+      clean();
+      return noShot && wallStop && tele && tele.shape === 'line' && hit && refl && ar.hp < hA;
+    });
+    check('combat: melee tokens cap 2; released on stun, death, player death', () => {
+      tp(A.x, A.y); heal(); const p = P(); p.invuln = 99;
+      const ring = [0, 1, 2, 3].map((i) => mk(A.x + Math.cos(i * 1.5708) * 40, A.y + Math.sin(i * 1.5708) * 40));
+      ring.forEach((b) => { b.state = 'aggro'; b.attackCD = 0; });
+      let maxW = 0, maxT = 0;
+      for (let i = 0; i < 90; i++) { lift(); step(1); maxW = Math.max(maxW, ring.filter((b) => b.state === 'attack').length); maxT = Math.max(maxT, C.tokens('melee')); }
+      let hd = ring.find((b) => C.hasToken(b)) || ring[0];
+      C.token(G, hd, 'melee', 2, true); hd.stun = 1; step(1); const stunRel = !C.hasToken(hd);
+      hd = ring.find((b) => !b.dead && C.hasToken(b)) || ring.find((b) => b.stun <= 0);
+      C.token(G, hd, 'melee', 2, true); kill(hd, 'blast'); step(1); const deathRel = !C.hasToken(hd);
+      ring.forEach((b) => { if (!b.dead) C.token(G, b, 'melee', 5, true); });
+      p.invuln = 0; C.applyDamage(G, p, 99999, { kind: 'blast' }); step(6); const allRel = C.tokens() === 0;
+      G.respawn(); step(2);
+      R.info.tokens = { maxW, maxT, stunRel, deathRel, allRel };
+      clean();
+      return maxW <= 2 && maxT <= 2 && maxW >= 1 && stunRel && deathRel && allRel;
+    });
+    check('combat: Kara Doruk specials are telegraphed, punishable', () => {
+      LV.Wanted.reset(G); tp(A.x, A.y); heal(); const p = P(); p.invuln = 0; p.stun = 0;
+      const d = openDir(), dx = Math.cos(d), dy = Math.sin(d);
+      const L = mk(A.x + dx * 70, A.y + dy * 70, { leader: true }); L.state = 'aggro'; L.specialCD = 0; L.attackCD = 0;
+      let g = null; for (let i = 0; i < 20 && !g; i++) { lift(); toward(L.x, L.y, 1); g = C.telegraphOf(L); }
+      const slamTele = !!g && g.shape === 'circle' && g.danger === 2; const h0 = p.hp;
+      I.mouse.rdown = true;                                        // kızıl işaret: blok tutmaz
+      let hitAt = -1; for (let i = 0; i < 75 && hitAt < 0; i++) { lift(); toward(L.x, L.y, 1); if (p.hp < h0) hitAt = i; }
+      const slamHit = hitAt >= 0 && hitAt > 40, punish = L.state === 'recover';
+      // hücum: turuncu çizgi, bloğu kırar
+      I.mouse.rdown = false; heal(); p.invuln = 0; p.stun = 0; p.guardBreakT = 0;
+      L.x = A.x + dx * 250; L.y = A.y + dy * 250; L.vx = L.vy = 0; L.state = 'aggro'; L.specialCD = 0; L.attackCD = 0;
+      g = null; for (let i = 0; i < 20 && !g; i++) { lift(); toward(L.x, L.y, 1); g = C.telegraphOf(L); }
+      const chargeTele = !!g && g.shape === 'line' && g.danger === 1;
+      I.mouse.rdown = true;
+      for (let i = 0; i < 90 && !L.chargeHit; i++) { lift(); toward(L.x, L.y, 1); }
+      const broke = L.chargeHit && p.guardBreakT > 0;
+      // savaş narası (bir kez, canı yarının altında): yakın haydutlar coşar
+      I.mouse.rdown = false; step(2); heal(); p.invuln = 99;
+      const ally = mk(L.x + 60, L.y); ally.stun = 99;
+      L.stun = 0; L.hp = L.maxHp * 0.4; L.state = 'aggro'; L.specialCD = 9; L.windT = 0;
+      for (let i = 0; i < 80 && !L.enraged; i++) { lift(); step(1); }
+      R.info.leader = { slamTele, hitAt, slamHit, punish, chargeTele, broke, enraged: L.enraged, rally: ally.rally > 0 };
+      clean();
+      return slamTele && slamHit && punish && chargeTele && broke && L.enraged && R.info.leader.rally;
+    });
+    check('combat: block yields to fire/TK/mount (no input clash)', () => {
+      tp(A.x, A.y); heal(); const p = P(); p.stun = 0;
+      I.mouse.rdown = true; toward(A.x + 100, A.y, 3);
+      const pr0 = LV.Elements.stats(G).projectiles; tap('Digit1');
+      const noFire = p.blocking && LV.Elements.stats(G).projectiles === pr0;
+      I.mouse.rdown = false; step(2);
+      const rock = G.entities.filter((e) => e.liftable && !e.remove && !e.lifted).sort((a, b) => Math.hypot(a.x - A.x, a.y - A.y) - Math.hypot(b.x - A.x, b.y - A.y))[0];
+      tp(rock.x - 90, rock.y); heal();
+      I.simulateKey('Digit2', true); toward(rock.x, rock.y, 12);
+      const carrying = LV.Elements.isCarrying(G);
+      I.mouse.rdown = true; toward(rock.x, rock.y, 3); const noBlockCarry = carrying && !p.blocking;
+      I.mouse.rdown = false; I.simulateKey('Digit2', false); step(3);
+      const horse = G.entities.find((e) => e.type === 'horse' && !e.rider && !e.remove);
+      p.mountUp(G, horse); I.mouse.rdown = true; step(3); const noBlockMount = !!p.mount && !p.blocking;
+      I.mouse.rdown = false; p.dismount(G, true); step(2);
+      R.info.clash = { noFire, carrying, noBlockCarry, noBlockMount };
+      clean();
+      return noFire && noBlockCarry && noBlockMount;
+    });
+    check('combat: respawned variants saved; old saves map sergeant → shield', () => {
+      const d = LV.Save.serialize(G), wb = d.sections.wildlife.bandits;
+      const hasS = wb.some((b) => b.v === 's' && b.sgt);
+      const old = JSON.parse(JSON.stringify(d));
+      old.sections.wildlife.bandits.forEach((b) => { delete b.v; });
+      old.sections.wildlife.bandits.push({ g: 'road', x: Math.round(A.x + 900), y: Math.round(A.y), hp: 30, sgt: 0, v: 'a' });
+      LV.Save.apply(G, old); step(2); P().invuln = 0;
+      const nb = WL.bandits();
+      const sgtShield = nb.filter((b) => b.sgt).every((b) => b.variant === 'shield');
+      const archer = nb.some((b) => b.group === 'road' && b.variant === 'archer');
+      nb.filter((b) => b.group === 'road').forEach((b) => { b.remove = true; });
+      LV.Save.apply(G, d); step(2); P().invuln = 0;
+      R.info.variantSave = { hasS, sgtShield, archer, n: nb.length };
+      return hasS && sgtShield && archer;
+    });
+
+    /* ---------------- P2.2 yol bulma + yaşayan kasaba ---------------- */
+    const NV = LV.Nav, VIL = () => G.entities.filter((e) => e.type === 'villager' && !e.dead && !e.remove);
+    const solve = (sx, sy, gx, gy, o) => { const t = NV.request(G, sx, sy, gx, gy, o || { r: 11 }); for (let k = 0; k < 400 && !t.done; k++) NV.pump(G); return t; };
+    const farAway = () => { const p = P(); p.x = 80 * T; p.y = 40 * T; p.vx = p.vy = 0; G.snapCamera(); };   // vadi: kasaba kameradan uzak
+    const segsClear = (pts, r) => { for (let i = 0; i + 3 < pts.length; i += 2) if (!NV.clearLine(pts[i], pts[i + 1], pts[i + 2], pts[i + 3], r)) return false; return true; };
+
+    check('nav: crosses river by bridge, smoothed path keeps NPC clear of solids', () => {
+      const t = solve(A.x, A.y, 80 * T, 60 * T, { r: 12 });
+      let allWalk = true;
+      const p = t.pts || [];
+      for (let i = 0; i + 3 < p.length; i += 2) { const L = Math.hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]); for (let s = 0; s <= L; s += 6) { const k = s / (L || 1); if (!NV.walkable(p[i] + (p[i + 2] - p[i]) * k, p[i + 1] + (p[i + 3] - p[i + 1]) * k)) allWalk = false; } }
+      R.info.navRiver = { ok: t.ok, pts: p.length / 2, expanded: t.expanded, allWalk, clear: segsClear(p, 12) };
+      return t.ok && allWalk && R.info.navRiver.clear;
+    });
+    check('nav: per-step node/time budget, cache hit, cache cleared on terrain change', () => {
+      // test yalıtımı: önceki testlerin yangını ağaç yakarsa yürünebilirlik değişir ve önbellek (doğru olarak) boşalır → önce sönsün
+      let fw = 0; for (; fw < 1500 && LV.Elements.stats(G).fireCells > 0; fw += 30) step(30);
+      const S0 = NV.stats(); const hits0 = S0.cacheHits, ver0 = G.world.version, rb0 = S0.rebuilds;
+      const goals = [[30, 30], [120, 30], [40, 180], [130, 185], [100, 60], [20, 120], [150, 150], [60, 20]];
+      const ts = goals.map(([x, y]) => NV.request(G, A.x, A.y, x * T, y * T, { r: 11 }));
+      let maxNodes = 0, frames = 0;
+      while (ts.some((t) => !t.done) && frames < 200) { step(1); frames++; maxNodes = Math.max(maxNodes, NV.stats().frameNodes); }
+      const again = NV.request(G, A.x, A.y, 30 * T, 30 * T, { r: 11 });
+      const hit = again.done && NV.stats().cacheHits > hits0;
+      // tanı: başarısızlıkta hangi istek bitmedi / hangi bölgede (aralıklı hata izi)
+      R.info.navBudgetPre = { frames, done: ts.map((t) => t.done ? (t.ok ? 1 : 0) : -1), exp: ts.map((t) => t.expanded), q: NV.stats().queue,
+        rA: NV.regionOf(A.x, A.y), rG: goals.map(([x, y]) => NV.regionOf((x + 0.5) * T, (y + 0.5) * T)), againDone: again.done, againOk: again.ok, unreach: NV.stats().unreach - (S0.unreach || 0),
+        fireWait: fw, fireNow: LV.Elements.stats(G).fireCells, verChanged: G.world.version !== ver0, rebuilds: NV.stats().rebuilds - rb0, cache: NV.stats().cache };
+      if (!again.pts) return false;
+      // yürünebilirlik değişince önbellek boşalır (yolun ortasına duvar koy, geri al)
+      const p = again.pts, mi = Math.floor(p.length / 4) * 2, tx = Math.floor(p[mi] / T), ty = Math.floor(p[mi + 1] / T);
+      const old = G.world.tileAt(tx, ty);
+      G.world.setTile(tx, ty, G.world.T.WALL);
+      const after = NV.request(G, A.x, A.y, 30 * T, 30 * T, { r: 11 });
+      const invalid = !after.done || (after.pts && after.pts !== p);
+      NV.cancel(after); G.world.setTile(tx, ty, old);
+      R.info.navBudget = { frames, maxNodes, budget: NV.NODE_BUDGET, ok: ts.filter((t) => t.ok).length, hit, invalid, maxMs: +NV.stats().maxFrameMs.toFixed(2),
+        q0: S0.queue, unreach: NV.stats().unreach - (S0.unreach || 0), exp: ts.map((t) => t.expanded) };
+      return ts.every((t) => t.done) && maxNodes <= NV.NODE_BUDGET && hit && invalid;
+    });
+    check('nav: unreachable goals rejected without search (no queue starvation); queued request keeps its place on retarget; wide cart path keeps clearance', () => {
+      const W0 = G.world, home = NV.regionOf(A.x, A.y);
+      // spawn bölgesi dışında yürünür bir karo (ada / kapalı cep)
+      let iso = null;
+      const homeNear = (x, y) => { for (let j = -4; j <= 4; j++) for (let i = -4; i <= 4; i++) if (NV.regionOf((x + i + 0.5) * T, (y + j + 0.5) * T) === home) return true; return false; };
+      for (let y = 6; y < W0.h - 6 && !iso; y++) for (let x = 6; x < W0.w - 6 && !iso; x++) { const r = NV.regionOf((x + 0.5) * T, (y + 0.5) * T); if (r >= 0 && r !== home && !homeNear(x, y)) iso = { x: (x + 0.5) * T, y: (y + 0.5) * T }; }
+      for (let k = 0; k < 300 && NV.stats().queue; k++) step(1);
+      const u0 = NV.stats().unreach;
+      // 20 ulaşılamaz istek + 1 uzak ulaşılabilir istek: eskiden her biri 12.000 düğüm (~8 adım) → ulaşılabilir olan ≥150 adım beklerdi
+      const bad = iso ? Array.from({ length: 20 }, () => NV.request(G, A.x, A.y, iso.x, iso.y, { r: 11 })) : [];
+      const good = NV.request(G, A.x, A.y, 120 * T, 30 * T, { r: 13 });
+      let f = 0; while (!good.done && f < 200) { step(1); f++; }
+      const instant = !!iso && bad.every((t) => t.done && !t.ok && t.expanded === 0) && NV.stats().unreach - u0 === 20;
+      // yeniden hedefleme: kuyruktaki iki istekten ikincisinin hedefi değişince sırası korunur
+      const q1 = NV.request(G, A.x, A.y, 40 * T, 175 * T, { r: 12 }), q2 = NV.request(G, A.x, A.y, 130 * T, 180 * T, { r: 12 });
+      const i0 = NV.queueIndex(q2), re = NV.retarget(q2, A.x, A.y, 128 * T, 182 * T), i1 = NV.queueIndex(q2);
+      let f2 = 0; while ((!q1.done || !q2.done) && f2 < 200) { step(1); f2++; }
+      const kept = i0 >= 0 && re && (i1 === i0 || q2.done) && q2.ok && Math.abs(q2.gx - 128) <= 4;
+      // geniş (araba) yolu: ardışık noktalar arası r 19 kalın görüş hattı açık
+      const wd = NV.request(G, A.x, A.y, 120 * T, 30 * T, { r: 20, wide: true });
+      let f3 = 0; while (!wd.done && f3 < 300) { step(1); f3++; }
+      let clear = wd.ok && wd.pts && wd.pts.length >= 4;
+      for (let k = 0; clear && k + 3 < wd.pts.length; k += 2) if (!NV.clearLine(wd.pts[k], wd.pts[k + 1], wd.pts[k + 2], wd.pts[k + 3], 19)) clear = false;
+      R.info.navUnreach = { iso: !!iso, goodFrames: f, goodOk: good.ok, instant, i0, i1, re, kept, wideOk: wd.ok, wideFrames: f3, clear, regions: NV.stats().regions };
+      return instant && good.ok && f <= 20 && kept && clear;
+    });
+    check('nav: detour penalty stays private; walker gets around a blocker', () => {
+      const t1 = solve(A.x, A.y, A.x + 12 * T, A.y, { r: 11 });
+      const mid = t1.pts ? Math.floor(t1.pts.length / 4) * 2 : 0;
+      const bi = Math.floor(t1.pts[mid + 1] / T) * G.world.w + Math.floor(t1.pts[mid] / T);
+      const c0 = NV.stats().cache;
+      const t2 = solve(A.x, A.y, A.x + 12 * T, A.y, { r: 11, avoid: [bi] });
+      const t3 = NV.request(G, A.x, A.y, A.x + 12 * T, A.y, { r: 11 });
+      const priv = t2.ok && NV.stats().cache === c0 && t3.done && t3.pts === t1.pts;
+      // yürüyücü: düz hattında kaya; A*/takılma çözümüyle varmalı
+      const d = openDir(), gx = A.x + Math.cos(d) * 240, gy = A.y + Math.sin(d) * 240;
+      const w = G.add(new LV.Entity(A.x + Math.cos(d) * 20, A.y + Math.sin(d) * 20, { r: 10, mass: 1, friction: 9, kind: 'actor', team: 'town', type: 'walker', hp: 10 }));
+      w.update = function () {};
+      const rock = G.add(new LV.Entity(A.x + Math.cos(d) * 120, A.y + Math.sin(d) * 120, { r: 22, mass: 50, kind: 'prop', type: 'testrock', static: true, solid: true }));
+      tp(A.x - Math.cos(d) * 300, A.y - Math.sin(d) * 300);
+      let arrived = false, i = 0;
+      for (; i < 600 && !arrived; i++) { arrived = NV.navTo(G, w, gx, gy, 90, 1 / 60) === 1; step(1); }
+      const ns = w._nav || {};
+      const dbg = { d: Math.round(Math.hypot(w.x - gx, w.y - gy)), dRock: Math.round(Math.hypot(w.x - rock.x, w.y - rock.y)), direct: ns.direct, avoid: (ns.avoid || []).length, avoidT: +(ns.avoidT || 0).toFixed(2), pts: ns.pts ? ns.pts.length / 2 : 0, i: ns.i, pend: !!ns.t, yieldT: ns.yieldT };
+      w.remove = true; rock.remove = true; step(1);
+      R.info.navDetour = { priv, arrived, frames: i, dbg };
+      return priv && arrived;
+    });
+    check('town: 03 asleep at home, 10 at work, 19 tavern/home (schedule)', () => {
+      LV.Wanted.reset(G); farAway();
+      const at = (h) => { G.time.hours = h; step(40); };
+      at(3);
+      const V = VIL(), inHouse = (e) => G.world.buildings.some((b) => b.kind === 'house' && e.x > b.x && e.x < b.x + b.w && e.y > b.y && e.y < b.y + b.h);
+      const sleep = V.filter((e) => e.asleep && inHouse(e)).length;
+      at(10);
+      const work = V.filter((e) => { const pl = e.plan(G, 10); return pl.act === 'work' && Math.hypot(e.x - pl.x, e.y - pl.y) < 40; }).length;
+      at(19.2);
+      const inn = G.world.zones.inn, tav = V.filter((e) => e.x > inn.x && e.x < inn.x + inn.w && e.y > inn.y && e.y < inn.y + inn.h).length;
+      const jobs = [...new Set(V.map((e) => e.job))].length;
+      R.info.schedule = { n: V.length, sleep, work, tav, jobs };
+      at(12);
+      return V.length >= 10 && sleep >= V.length - 2 && work >= V.length - 4 && tav >= 3 && jobs >= 6;
+    });
+    check('town: far villagers walk (5 Hz) on real paths, never through walls/water', () => {
+      farAway(); heal(); P().invuln = 0;
+      // test yalıtımı: (80,40) haydut kampına ~850 px, kurt inlerine yakın; 10 sn hareketsiz bekleyen oyuncu saldırıya uğramasın (hava testi kök nedeniyle aynı)
+      // (kamp haydutları sonraki testler için yerinde kalır; yalnız 700 px içine gelmişse çekilir)
+      const hostile = G.entities.filter((e) => !e.dead && !e.remove && (e.team === 'bandit' || e.wild) && Math.hypot(e.x - P().x, e.y - P().y) < (e.group === 'camp' ? 700 : 1400));
+      hostile.forEach((e) => { e.remove = true; e.dead = true; });
+      G.time.hours = 16.6; step(20);
+      const V = VIL(), lod0 = V.reduce((s, e) => s + (e.lodTicks || 0), 0), full0 = V.reduce((s, e) => s + (e.fullTicks || 0), 0);
+      let bad = 0, moved = 0; const x0 = V.map((e) => [e.x, e.y]);
+      for (let k = 0; k < 600; k++) {                     // 16:36 → ~17:15 (10 sn): akşama geçiş, yürüyüş
+        G.time.hours += 0.0011; step(1);
+        if (k % 10 === 0) for (const e of V) if (!NV.walkable(e.x, e.y)) bad++;
+      }
+      V.forEach((e, i) => { if (Math.hypot(e.x - x0[i][0], e.y - x0[i][1]) > 40) moved++; });
+      const lod = V.reduce((s, e) => s + (e.lodTicks || 0), 0) - lod0, full = V.reduce((s, e) => s + (e.fullTicks || 0), 0) - full0;
+      R.info.lod = { bad, moved, lod, full, perVillagerHz: +(lod / V.length / 10).toFixed(1), n: V.length, removed: hostile.length, st: G.state, pDead: !!P().dead,
+        still: V.filter((e, i) => Math.hypot(e.x - x0[i][0], e.y - x0[i][1]) <= 40).map((e) => (e.jobIdx | 0) + ':' + (e.mode || e.state || '') + ':' + (e.panicT > 0 ? 'P' : '') + (e.burning > 0 ? 'B' : '')).slice(0, 12) };
+      G.time.hours = 12; step(20);
+      return bad === 0 && moved >= 4 && full === 0 && lod > 0 && R.info.lod.perVillagerHz <= 5.5;
+    });
+    check('town: quest NPCs reachable all hours; shop hours (Borin 06–21, inn 06–24)', () => {
+      const res = [];
+      for (const h of [3, 12, 22.5]) {
+        G.time.hours = h; step(2);
+        const b = find((e) => e.npcId === 'blacksmith'), tr = find((e) => e.npcId === 'traveler');
+        tp(b.x, b.y + b.r + 16); LV.Quests.talk(G, 'blacksmith'); step(1);
+        const dlg = G.state === 'dialog'; LV.UI.closeDialog(); step(1);
+        res.push({ h, dlg, borin: LV.Inventory.shopOpen(G, 'borin'), inn: LV.Inventory.shopOpen(G, 'inn'), smithHome: Math.hypot(b.x - G.world.spawns.blacksmith.x, b.y - G.world.spawns.blacksmith.y) < 4, tr: !!tr });
+      }
+      R.info.hours = res; G.time.hours = 12; step(2);
+      return res.every((r) => r.dlg && r.smithHome && r.tr) && !res[0].borin && !res[0].inn && res[1].borin && res[1].inn && !res[2].borin && res[2].inn;
+    });
+    check('guards: day & night patrols keep moving (near + far), never off walkable', () => {
+      LV.Wanted.reset(G);
+      const Gd = G.entities.filter((e) => e.type === 'guard' && !e.dead && !e.reinforcement && e.patrol.length > 1);
+      const run = (h, far, n) => {
+        G.time.hours = h; if (far) farAway(); else tp(80 * T, 158 * T);
+        Gd.forEach((g) => { g._adv = 0; g._pi = g.pIdx; g._pp = g.patrol; });
+        let bad = 0;
+        for (let k = 0; k < n; k++) { if (!far) { P().x = 80 * T; P().y = 158 * T; } step(1);
+          for (const g of Gd) { if (g.pIdx !== g._pi || g.patrol !== g._pp) { g._adv++; g._pi = g.pIdx; g._pp = g.patrol; } if (k % 15 === 0 && !NV.walkable(g.x, g.y)) bad++; } }
+        return { adv: Gd.filter((g) => g._adv >= 1).length, bad };
+      };
+      const day = run(11, false, 1500), night = run(23.5, true, 1500);
+      const nightRoute = Gd.filter((g) => g.nightPatrol && g.patrol === g.nightPatrol).length;
+      R.info.patrol = { n: Gd.length, day, night, nightRoute };
+      G.time.hours = 12; step(2);
+      return day.adv >= Gd.length - 1 && night.adv >= Gd.length - 1 && day.bad === 0 && night.bad === 0 && nightRoute >= 1;
+    });
+    check('guards: stance raise→glint parries, hold blocks, heavy breaks; stance only on own rhythm', () => {
+      tp(A.x, A.y); heal(); const p = P(); p.stun = 0; p.invuln = 0;
+      const g = G.add(new LV.Guard(A.x + 40, A.y, { patrol: [{ x: A.x + 40, y: A.y }] })); temp.push(g);
+      g.angle = Math.PI; step(1);
+      const hit = (o, phase) => { g.stun = 0; g.angle = Math.PI; g.stanceT = phase; g.hp = g.maxHp; p.stun = 0; return C.applyDamage(G, g, 10, Object.assign({ source: p, kind: 'slash', kx: 300, ky: 0 }, o)) ? +(g.maxHp - g.hp).toFixed(1) : 0; };
+      const TOT = 1.2;
+      const raise = hit({}, TOT - 0.05);
+      const glint = hit({}, TOT - 0.45); const pStun = p.stun;
+      const hold = hit({}, 0.3);
+      const heavy = hit({ heavy: true }, 0.3); const broke = g.stanceT <= 0;
+      // ritim: duruş yalnız muhafız kendi vuruşundan sonra (attackCD>0.25) başlar
+      LV.Wanted.reset(G); g.state = 'chase'; g.canSee = true; G.wanted.level = 2; g.stanceT = 0; g.stanceCD = 0;
+      const starts = []; const bs = g.beginStance.bind(g); g.beginStance = function () { starts.push(+this.attackCD.toFixed(2)); bs(); };
+      p.invuln = 99;
+      // olasılık sabit (0,01 < eşik): kural sınanır — duruş yalnız kendi vuruşundan sonra başlar, oyuncuya tepki değil
+      withRand(0.01, () => { for (let i = 0; i < 400; i++) { lift(); G.wanted.level = 2; g.canSee = true; step(1); } });
+      LV.Wanted.reset(G); p.invuln = 0;
+      R.info.gstance = { raise, glint, pStun: +pStun.toFixed(2), hold, heavy, broke, starts };
+      clean();
+      return raise === 10 && glint === 0 && pStun >= 0.5 && hold > 0 && hold < 5 && heavy >= 6 && broke && starts.length >= 1 && starts.every((a) => a > 0.25);
+    });
+    check('combat: bandit paths around a house; archer finds a line-of-sight spot', () => {
+      LV.Wanted.reset(G); heal(); const p = P(); p.invuln = 99;
+      const b = G.world.buildings.find((q) => q.kind === 'house');
+      const px = b.x + b.w / 2, py = b.y + b.h + 50, bx = b.x + b.w / 2, by = b.y - 50;
+      tp(px, py);
+      const m = mk(bx, by); m.state = 'aggro'; m.attackCD = 99;
+      let reached = -1;
+      for (let i = 0; i < 720 && reached < 0; i++) { P().x = px; P().y = py; step(1); if (Math.hypot(m.x - px, m.y - py) < 70) reached = i; }
+      m.remove = true; step(1);
+      const ar = mk(bx, by, { variant: 'archer' }); ar.state = 'aggro'; ar.attackCD = 0;
+      let aimed = -1;
+      for (let i = 0; i < 720 && aimed < 0; i++) { P().x = px; P().y = py; step(1); if (C.telegraphOf(ar)) aimed = i; }
+      const losAtAim = aimed >= 0 && LV.Physics.los(G, ar.x, ar.y, px, py);
+      R.info.pathfight = { reached, aimed, losAtAim };
+      clean();
+      return reached >= 0 && aimed >= 0 && losAtAim;
+    });
+    check('combat: flank/retreat keep melee tokens ≤2; retreat drops token', () => {
+      tp(A.x, A.y); heal(); const p = P(); p.invuln = 99;
+      const ring = [0, 1, 2, 3, 4].map((i) => mk(A.x + Math.cos(i * 1.256) * 70, A.y + Math.sin(i * 1.256) * 70));
+      ring.forEach((b) => { b.state = 'aggro'; b.attackCD = 0; });
+      let maxT = 0;
+      for (let i = 0; i < 240; i++) { lift(); step(1); maxT = Math.max(maxT, C.tokens('melee')); }
+      const angs = ring.map((b) => Math.atan2(b.y - A.y, b.x - A.x));
+      const spread = Math.max(...angs) - Math.min(...angs);
+      const hurt = ring.find((b) => C.hasToken(b)) || ring[0];
+      C.token(G, hurt, 'melee', 3, true); hurt.hp = hurt.maxHp * 0.2; step(2);
+      const retreat = hurt.state === 'retreat' && !C.hasToken(hurt);
+      R.info.support = { maxT, spread: +spread.toFixed(2), retreat, st: hurt.state };
+      clean();
+      return maxT <= 2 && spread > 1.5 && retreat;
+    });
+    check('horse: grazing never crosses fences, faces open ground', () => {
+      const H = G.entities.filter((e) => e.type === 'horse' && !e.rider && !e.dead);
+      tp(56 * T, 160 * T);
+      let bad = 0;
+      for (let k = 0; k < 1800; k++) { P().x = 56 * T; P().y = 160 * T; step(1); if (k % 20 === 0) for (const h of H) if (!NV.walkable(h.x, h.y)) bad++; }
+      const graz = H.filter((h) => h.grazing);
+      const facing = graz.filter((h) => h.openAngle(G, h.homeAngle) === h.homeAngle).length;
+      R.info.horseGraze = { n: H.length, bad, grazing: graz.length, facingOpen: facing };
+      return bad === 0 && facing >= graz.length - 1;
+    });
+    check('save: night load places villagers by schedule', () => {
+      LV.Wanted.reset(G); farAway(); G.time.hours = 2.5; step(2);
+      const d = LV.Save.serialize(G);
+      VIL().forEach((e) => { e.x = A.x; e.y = A.y; e.placed = false; e.asleep = false; });   // dağıt: yükleme sonrası yerleştirme
+      LV.Save.apply(G, d); farAway(); step(30); P().invuln = 0;
+      const V = VIL(), asleep = V.filter((e) => e.asleep).length;
+      R.info.nightLoad = { n: V.length, asleep, hours: +G.time.hours.toFixed(2) };
+      G.time.hours = 12; step(20);
+      return asleep >= V.length - 2;
+    });
+
+    /* ---------------- P2.3 adalet / itibar ---------------- */
+    const WD = LV.Wanted, JJ = () => G.justice, U2 = LV.U;
+    const jClear = () => { WD.reset(G); Object.assign(JJ(), { bounty: 0, rep: 0, crimes: 0, bribeLock: 0, resistLock: 0, demandCD: 0, demand: null, repQ: {} }); step(1); };
+    const guardOf = (cap) => find((e) => e.type === 'guard' && !e.reinforcement && !!e.captain === cap);
+    check('justice: one fine per crime event (dedup, killing blow, guard murder)', () => {
+      jClear();
+      const v = find((e) => e.type === 'villager'), g = guardOf(false);
+      v._fined = null; g._fined = null;
+      WD.addCrime(G, 'assault', v.x, v.y, 35, true, v); WD.addCrime(G, 'assault', v.x, v.y, 35, true, v);
+      const a = JJ().bounty;
+      const h = v.hp; v.hp = 0; WD.fine(G, 'assault', { hp: 0, team: 'town' }); v.hp = h;      // öldüren vuruş: saldırı cinayete dahil
+      WD.addCrime(G, 'murder', v.x, v.y, 100, true, v); WD.addCrime(G, 'murder', v.x, v.y, 100, true, v);
+      const m = JJ().bounty;
+      WD.fine(G, 'murder', g); WD.fine(G, 'murder', g);
+      const gm = JJ().bounty, rep = JJ().rep;
+      // gerçek hasar yolu: kısa pencerede iki vuruş + 1 sn sonra üçüncü → tek saldırı cezası
+      jClear(); const v2 = G.entities.find((e) => e.type === 'villager' && !e.dead && e !== v); v2._fined = null;
+      LV.Combat.applyDamage(G, v2, 1, { source: P(), kind: 'blast' }); LV.Combat.applyDamage(G, v2, 1, { source: P(), kind: 'blast' });
+      step(60); LV.Combat.applyDamage(G, v2, 1, { source: P(), kind: 'blast' });
+      const real = JJ().bounty, heat = G.wanted.heat;
+      R.info.justiceFine = { a, m, gm, rep, real, heat };
+      jClear();
+      return a === 40 && m === 190 && gm === 440 && rep === -55 && real === 40 && heat > 35;
+    });
+    check('justice: death keeps bounty, wanted resets', () => {
+      jClear(); const v = find((e) => e.type === 'villager'); v._fined = null;
+      WD.addCrime(G, 'assault', v.x, v.y, 35, true, v); step(1);
+      G.respawn(); step(3); P().invuln = 0;
+      const ok = G.wanted.level === 0 && JJ().bounty === 40;
+      jClear(); return ok;
+    });
+    check('justice: surrender label + pay clears, resist locks surrender', () => {
+      jClear(); const g = guardOf(false), v = find((e) => e.type === 'villager'); v._fined = null;
+      WD.addCrime(G, 'theft', v.x, v.y, 70, true, { team: 'town' }); step(1);
+      const lab = WD.guardLabel(G, g);
+      WD.resist(G, g); const locked = WD.guardLabel(G, g) === null;
+      P().gold = 500; const paid = WD.pay(G, g); step(2);
+      R.info.justicePay = { lab, locked, paid, gold: P().gold, lvl: G.wanted.level, b: JJ().bounty, rep: JJ().rep };
+      const ok = lab === 'Teslim ol' && locked && paid && P().gold === 420 && G.wanted.level === 0 && JJ().bounty === 0 && JJ().rep === -10 + LV.Wanted.JUSTICE.payRep;   // hırsızlık −10 + ödeme payRep (D5: 2→5)
+      jClear(); return ok;
+    });
+    check('justice: bribe fail locks retries, success clears', () => {
+      jClear(); const g = guardOf(false), cap = guardOf(true);
+      WD.addCrime(G, 'assault', g.x, g.y, 120, true, { team: 'town' }); step(1);   // seviye 2, borç 40
+      P().gold = 500; const lvl0 = G.wanted.level, h0 = G.wanted.heat;
+      const capRefuse = WD.bribe(G, cap) === false && P().gold === 500;
+      const fail = withRand(0.99, () => WD.bribe(G, g));
+      const g1 = P().gold, h1 = G.wanted.heat;
+      const again = withRand(0.01, () => WD.bribe(G, g));          // kilit: art arda deneme yok
+      const g2 = P().gold;
+      JJ().bribeLock = 0; WD.reset(G); WD.addCrime(G, 'assault', g.x, g.y, 50, true, { team: 'town' }); step(1);
+      const succ = withRand(0.01, () => WD.bribe(G, g)); step(1);
+      R.info.justiceBribe = { lvl0, capRefuse, fail, g1, h0, h1, again, g2, succ, lvl: G.wanted.level, b: JJ().bounty, lock: JJ().bribeLock };
+      const ok = lvl0 === 2 && capRefuse && fail === false && g1 === 476 && h1 >= h0 + 30 && again === false && g2 === g1 && succ === true && G.wanted.level === 0 && JJ().bounty === 0 && JJ().bribeLock > 0;
+      jClear(); return ok;
+    });
+    check('justice: level 4+ is jail-only', () => {
+      jClear(); const g = guardOf(false);
+      WD.addCrime(G, 'murder', g.x, g.y, 400, true, { team: 'town' }); step(1);
+      P().gold = 5000;
+      let opts = null; const sd = LV.UI.showDialog; LV.UI.showDialog = (d) => { opts = d.options.map((o) => o.label); };
+      try { WD.talk(G, g); } finally { LV.UI.showDialog = sd; }
+      const noPay = WD.pay(G, g) === false && WD.bribe(G, g) === false && P().gold === 5000;
+      R.info.justiceJailOnly = { lvl: G.wanted.level, opts };
+      const ok = G.wanted.level >= 4 && noPay && opts && opts.length === 2 && /Zindan/.test(opts[0]);
+      jClear(); P().gold = 100; return ok;
+    });
+    check('justice: jail skips time, returns stolen horse, world stays sane', () => {
+      jClear(); farAway(); G.time.hours = 10; step(2);
+      const h = G.entities.find((e) => e.type === 'horse' && e.owned && !e.rider && !e.dead) || G.entities.find((e) => e.type === 'horse' && !e.rider && !e.dead);
+      const st0 = { x: h.stable.x, y: h.stable.y };
+      h.owned = false; h.stolen = true; h.x += 300; h.releaseRider();   // çalınmış, uzağa sürülüp inilmiş (iniş home'u o yere kaydırır — final denetim: zindan ahıra döndürmüyordu)
+      WD.addCrime(G, 'theft', h.x, h.y, 70, true, h); step(1);
+      const hrs = Math.round(6 + JJ().bounty / 25), day0 = G.time.day, n0 = G.entities.length;
+      const ok1 = WD.jail(G, guardOf(false)); if (G.state === 'dialog') LV.UI.closeDialog(); step(60); P().invuln = 0;
+      const bad = VIL().filter((e) => !NV.walkable(e.x, e.y) || !isFinite(e.x)).length;
+      const town = G.world.zones.town, inTown = U2.pointInRect(P().x, P().y, town);
+      R.info.justiceJail = { hrs, hours: +G.time.hours.toFixed(2), day: G.time.day - day0, horseBack: h.owned && !h.stolen && U2.dist(h.x, h.y, st0.x, st0.y) < 80 && U2.dist(h.home.x, h.home.y, st0.x, st0.y) < 1, bad, inTown, dEnt: G.entities.length - n0, jailed: JJ().jailed };
+      const ok = ok1 && Math.abs(G.time.hours - (10 + hrs) % 24) < 0.1 && R.info.justiceJail.horseBack && JJ().bounty === 0 && G.wanted.level === 0 && bad === 0 && inTown && NV.walkable(P().x, P().y) && Math.abs(G.entities.length - n0) <= 2;
+      G.time.hours = 12; jClear(); return ok;
+    });
+    check('justice: town guard demands payment, timeout → wanted 1', () => {
+      jClear(); G.time.hours = 12; step(2);
+      const g = guardOf(false); JJ().bounty = 100;
+      let demanded = false;
+      for (let k = 0; k < 15 * 60; k++) { P().x = g.x + 70; P().y = g.y; P().vx = P().vy = 0; step(1); if (JJ().demand) demanded = true; if (G.wanted.level > 0) break; }
+      R.info.justiceDemand = { demanded, lvl: G.wanted.level, b: JJ().bounty, inTown: U2.pointInRect(g.x, g.y, G.world.zones.town) };
+      const ok = demanded && G.wanted.level === 1 && JJ().bounty === 100;
+      jClear(); farAway(); return ok;
+    });
+    check('justice: reputation prices + quest rep once', () => {
+      jClear(); const Inv = LV.Inventory, id = 'merhem';
+      const b0 = Inv.buyPrice(id), s0 = Inv.sellPrice(id);
+      JJ().rep = 100; const bHi = Inv.buyPrice(id), sHi = Inv.sellPrice(id);
+      JJ().rep = -100; const bLo = Inv.buyPrice(id);
+      JJ().rep = 0; const r1 = WD.questRep(G, 'bandits'), r2 = WD.questRep(G, 'bandits');
+      R.info.justiceRep = { b0, bHi, bLo, s0, sHi, r1, r2, rep: JJ().rep };
+      const ok = bHi < b0 && bLo > b0 && sHi >= s0 && sHi < bHi && r1 === 15 && r2 === 0 && JJ().rep === 15;
+      jClear(); return ok;
+    });
+    check('justice: save round-trip + old save without section', () => {
+      jClear(); Object.assign(JJ(), { bounty: 120, rep: -17, crimes: 3, jailed: 1, repQ: { bandits: true }, bribeLock: 50 });
+      const d = LV.Save.serialize(G), sec = d.sections.justice;
+      Object.assign(JJ(), { bounty: 0, rep: 0, crimes: 0, jailed: 0, repQ: {}, bribeLock: 0 });
+      LV.Save.apply(G, d); step(2); P().invuln = 0;
+      const rt = JJ().bounty === 120 && JJ().rep === -17 && JJ().repQ.bandits === true && JJ().bribeLock > 40;
+      jClear();
+      const old = JSON.parse(JSON.stringify(d)); delete old.sections.justice;
+      const okOld = LV.Save.apply(G, old) !== false; step(2); P().invuln = 0;
+      const j = JJ(), sane = j.bounty === 0 && j.rep === 0 && typeof j.repQ === 'object';
+      R.info.justiceSave = { sec, rt, okOld, sane };
+      return !!sec && rt && okOld && sane;
+    });
+
+    /* ---------------- P2.4 harabe bulmacaları ---------------- */
+    const PZ = LV.Puzzles, PR = () => PZ.refs(), PS = () => G.puzzles, SPZ = () => G.world.spawns.puzzles, WT = G.world.T;
+    const closeDlg = () => { if (G.state === 'dialog') LV.UI.closeDialog(); };
+    const tileIs = (list, t) => list.every(([x, y]) => G.world.tileAt(x, y) === t);
+    const burn = (e) => { LV.Elements.ignite(G, e.x, e.y, P()); for (let k = 0; k < 400 && !(e.remove || e.dead); k++) step(1); return e.remove || e.dead; };
+    const lightB = (b) => { LV.Elements.ignite(G, b.x, b.y, P()); step(2); closeDlg(); };
+    let xpEv = 0; G.events.on('xp', (d) => { if (d && /^puzzle:/.test(d.reason || '')) xpEv++; });
+    const chestOf = (id) => LV.Inventory.chests().find((c) => c.def.id === id);
+    check('puzzle: kor — roots burn, both braziers open the gate', () => {
+      jClear(); const sp = SPZ(), r = PR(); tp(sp.kor.curtain.x + 70, sp.kor.curtain.y); heal(); P().invuln = 99;
+      const c = chestOf('kor'), g0 = P().gold; c.onInteract(G, P()); closeDlg();
+      const lockedOk = !c.opened && P().gold === g0 && U2.dist(c.x, c.y, sp.kor.chest.x, sp.kor.chest.y) < 20;   // sandık nişte (yer kaymadı)
+      const burned = burn(r.curtain);
+      lightB(r.kor[0]); const half = tileIs(sp.kor.gate, WT.RUINWALL) && !PS().kor.solved;
+      lightB(r.kor[1]); step(5);
+      const [gx, gy] = sp.kor.gate[0];
+      R.info.pzKor = { lockedOk, burned, half, solved: PS().kor.solved, curtain: PS().kor.curtain, walk: LV.Nav.walkable((gx + 0.5) * T, (gy + 0.5) * T), xpEv };
+      P().invuln = 0;
+      return lockedOk && burned && half && PS().kor.solved === 1 && PS().kor.curtain === 1 && tileIs(sp.kor.gate, WT.RUINFLOOR) && R.info.pzKor.walk && xpEv === 1;
+    });
+    check('puzzle: batik — player is too light, two blocks latch the gate', () => {
+      const sp = SPZ(), r = PR(), [p0, p1] = r.plates.batik, [b0, b1] = r.blocks;
+      tp(p0.x, p0.y); step(60); const lone = !p0.pressed && !PS().batik.solved;
+      tp(p0.x, p0.y + 90);
+      b0.x = p0.x; b0.y = p0.y; step(40); const one = p0.pressed && !PS().batik.solved;
+      b1.x = p1.x; b1.y = p1.y; step(60); closeDlg();
+      const solved = PS().batik.solved === 1 && tileIs(sp.batik.gate, WT.RUINFLOOR);
+      b0.x = b0.origin.x; b0.y = b0.origin.y; step(20);
+      const latched = PS().batik.solved === 1 && tileIs(sp.batik.gate, WT.RUINFLOOR);
+      R.info.pzBatik = { lone, one, solved, latched, xpEv };
+      return lone && one && solved && latched && xpEv === 2;
+    });
+    check('puzzle: lost block returns, never onto player or into a room', () => {
+      const r = PR(), b = r.blocks[0], o = b.origin;
+      tp(o.x, o.y); P().vx = P().vy = 0;                 // oyuncu tam kökende duruyor
+      b.x = o.x + 900; b.y = o.y; b.sink(G); step(2);
+      const dP = U2.dist(b.x, b.y, P().x, P().y), solidUnder = G.world.isSolid(Math.floor(b.x / T), Math.floor(b.y / T));
+      const okSink = !b.remove && !b.waitHome && dP > b.r + P().r + 8 && !solidUnder && U2.dist(b.x, b.y, o.x, o.y) < 160;
+      tp(o.x + 300, o.y + 200); b.x = o.x + 700; b.y = o.y + 300; b.vx = b.vy = 0;
+      step(17 * 60);
+      const back = U2.dist(b.x, b.y, o.x, o.y) < 160;
+      R.info.pzBlock = { dP: Math.round(dP), okSink, back, d: Math.round(U2.dist(b.x, b.y, o.x, o.y)) };
+      return okSink && back;
+    });
+    check('puzzle: mahzen — vines, plate opens grate, wrong order resets, right order solves', () => {
+      const sp = SPZ(), r = PR(), [m0, m1, m2] = r.mahzen, pl = r.plates.mahzen[0], blk = r.blocks[2];
+      const byN = (n) => r.mahzen.find((b) => b.n === n);
+      tp(sp.mahzen.vines.x - 80, sp.mahzen.vines.y); heal(); P().invuln = 99;
+      lightB(m0); const early = !m0.lit;
+      const burned = burn(r.vines);
+      blk.x = pl.x; blk.y = pl.y; step(60);
+      const grate = PS().mahzen.plate === 1 && tileIs(sp.mahzen.grate, WT.RUINFLOOR);
+      lightB(byN(2)); const wrongLit = byN(2).lit; step(120);
+      const reset = !byN(2).lit && PS().mahzen.seq.length === 0;
+      lightB(byN(1)); lightB(byN(2)); const mid = !PS().mahzen.solved && PS().mahzen.seq.join() === '1,2';
+      lightB(byN(3)); step(5); closeDlg();
+      R.info.pzMahzen = { early, burned, grate, wrongLit, reset, mid, solved: PS().mahzen.solved, xpEv };
+      P().invuln = 0;
+      return early && burned && grate && wrongLit && reset && mid && PS().mahzen.solved === 1 && tileIs(sp.mahzen.crack, WT.RUINFLOOR) && xpEv === 3;
+    });
+    check('puzzle: rewards only once (xp + treasure)', () => {
+      const again = PZ.reward(G, 'kor') === false && PZ.reward(G, 'mahzen') === false;
+      const c = chestOf('mahzen'), g0 = P().gold;
+      tp(c.x - 30, c.y); c.onInteract(G, P()); closeDlg(); step(2); const g1 = P().gold;
+      c.onInteract(G, P()); closeDlg(); step(2); const g2 = P().gold;
+      R.info.pzReward = { again, g0, g1, g2, xpEv };
+      return again && g1 >= g0 + 80 && g2 === g1 && xpEv === 3;
+    });
+    check('puzzle: save mid-puzzle restores tiles, braziers, blocks', () => {
+      const sp = SPZ(), r = PR(), b = r.blocks[1];
+      const full = LV.Save.serialize(G);
+      const mid = JSON.parse(JSON.stringify(full));
+      mid.sections.puzzles = { kor: { lit: [1, 0], curtain: 1, solved: 0 }, batik: { solved: 0 }, mahzen: { vines: 1, plate: 1, seq: [1], solved: 0 }, rewarded: { batik: 1 } };
+      b.x = b.origin.x + 40; b.y = b.origin.y + 10; const midBX = b.x;
+      mid.sections.entities = LV.Save.serialize(G).sections.entities;
+      b.x = b.origin.x; b.y = b.origin.y;
+      LV.Save.apply(G, mid); step(2); P().invuln = 0;
+      const n1 = r.mahzen.find((x) => x.n === 1), n2 = r.mahzen.find((x) => x.n === 2);
+      const okMid = tileIs(sp.kor.gate, WT.RUINWALL) && r.kor[0].lit && !r.kor[1].lit && tileIs(sp.batik.gate, WT.RUINWALL) &&
+        tileIs(sp.mahzen.grate, WT.RUINFLOOR) && tileIs(sp.mahzen.crack, WT.RUINWALL) && n1.lit && !n2.lit && Math.abs(b.x - midBX) < 2 && (r.curtain.remove || r.curtain.dead);
+      const xp0 = xpEv; lightB(r.kor[1]); step(3); closeDlg();                        // yüklemeden sonra devam: çözülür, kor ödülü bir kez
+      const cont = PS().kor.solved === 1 && tileIs(sp.kor.gate, WT.RUINFLOOR);
+      LV.Save.apply(G, full); step(2); P().invuln = 0;
+      const okFull = PS().mahzen.solved === 1 && PS().batik.solved === 1 && tileIs(sp.mahzen.crack, WT.RUINFLOOR) && tileIs(sp.batik.gate, WT.RUINFLOOR);
+      R.info.pzSave = { okMid, cont, xpGain: xpEv - xp0, okFull };
+      return okMid && cont && okFull;
+    });
+    check('puzzle: old save — rooms protected from stale tile diffs, stuck player freed', () => {
+      const sp = SPZ(), d = LV.Save.serialize(G), w = G.world;
+      delete d.sections.puzzles;
+      const [wx, wy] = [sp.kor.chest.x / T | 0, 28];                                  // Kor odası kuzey duvarı
+      const idx = wy * w.w + (sp.kor.curtain.x / T | 0) - 3;
+      d.sections.world.d[WT.ASH] = [idx];                                            // eski yangın farkı: oda duvarına kül
+      d.sections.player.x = (idx % w.w + 0.5) * T; d.sections.player.y = (wy + 0.5) * T;
+      PZ.apply(G, null);                                                             // taze açılış benzetimi (gerçekte yükleme yeni dünyaya yapılır)
+      LV.Save.apply(G, d); step(2); P().invuln = 0;
+      const wallKept = w.tileAt(idx % w.w, wy) === WT.RUINWALL;
+      const freed = !w.isSolid(Math.floor(P().x / T), Math.floor(P().y / T));
+      const freshS = !PS().kor.solved && tileIs(sp.kor.gate, WT.RUINWALL) && tileIs(sp.mahzen.grate, WT.FENCE);
+      R.info.pzOld = { wallKept, freed, freshS, wx };
+      return wallKept && freed && freshS;
+    });
+    check('puzzle: star stone quest layout untouched', () => {
+      const w = G.world, m = w.puzzleMask, inM = (e) => m[Math.floor(e.y / T) * w.w + Math.floor(e.x / T)] === 1;
+      const obs = G.quests.obelisks, st0 = G.quests.stone, ch = chestOf('harabe');
+      const ok = obs.length === 5 && st0 && !obs.some(inM) && !inM(st0) && ch && !inM(ch) && G.quests.list.some((q) => q.id === 'starstone') &&
+        obs.every((o) => LV.Nav.walkable(o.x, o.y + 30) || LV.Nav.walkable(o.x + 30, o.y));
+      const spots = ['kor', 'batik', 'mahzen'].every((id) => { const c = chestOf(id), s = SPZ()[id].chest; return c && U2.dist(c.x, c.y, s.x, s.y) < 20; });
+      R.info.pzStar = { obs: obs.length, ok, spots };
+      return ok && spots;
+    });
+
+    check('save: write slot 1 (schema + sections)', () => {
+      LV.Wanted.reset(G); heal(); step(2);
+      const ok = LV.Save.save('1');
+      const d = LV.Save.read('1');
+      const s = d && d.sections;
+      const ent = (s && s.entities) || [];
+      const ash = s && s.world && s.world.d[G.world.T.ASH];
+      R.info.save = {
+        ok, v: d && d.v, sections: s ? Object.keys(s) : [], bytes: JSON.stringify(d).length,
+        goneBandits: ent.filter((e) => e.gone && /^bandit/.test(e.k)).length, ashTiles: ash ? ash.length : 0, meta: d && d.meta,
+      };
+      return ok && d.v === LV.Save.SCHEMA && ['time', 'world', 'entities', 'quests', 'progress', 'inventory', 'player'].every((k) => k in s) && R.info.save.goneBandits >= 7 && R.info.save.ashTiles > 0;
+    });
+    check('save: blocked while wanted', () => {
+      G.wanted.level = 2; const r = LV.Save.save('2'); LV.Wanted.reset(G); step(1);
+      return r === false && !LV.Save.read('2');
+    });
+    check('save: apply restores player/time/quests', () => {
+      const d = LV.Save.read('1'), p = P();
+      const gold = p.gold, hours = d.sections.time.hours;
+      p.gold = gold + 777; G.time.hours = (hours + 6) % 24;
+      const qs = G.quests.list.map((q) => q.state).join();
+      G.quests.list.forEach((q) => { q.state = 'available'; });
+      const pr = JSON.stringify(G.progress.skills), lv = G.progress.level, ms = p.maxStamina;
+      G.progress.skills = {}; G.progress.level = 1; LV.Progression.recalc(G); p.maxStamina = 50;
+      const inv0 = JSON.stringify(G.inventory.items), eq0 = JSON.stringify(G.inventory.equip);
+      G.inventory.items = { gezgin_kilici: 1 }; G.inventory.chests = {};
+      LV.Save.apply(G, d); step(2);
+      R.info.saveInv = { items: JSON.stringify(G.inventory.items), want: inv0 };
+      if (JSON.stringify(G.inventory.items) !== inv0 || JSON.stringify(G.inventory.equip) !== eq0 || !G.inventory.chests.kaya) return false;
+      R.info.saveProgress = { skills: JSON.stringify(G.progress.skills), want: pr, level: G.progress.level, sword: p.mods.sword };
+      if (JSON.stringify(G.progress.skills) !== pr || G.progress.level !== lv || Math.abs(p.mods.sword - 1.2) > 1e-6 || p.maxStamina !== ms) return false;
+      R.info.saveInvuln = p.invuln > 0;   // yükleme sonrası kısa dokunulmazlık (tasarım gereği)
+      p.invuln = 0;
+      R.info.saveApply = { gold: p.gold, wantGold: gold, quests: G.quests.list.map((q) => q.state).join() };
+      return p.gold === gold && Math.abs(G.time.hours - hours) < 0.1 && G.quests.list.map((q) => q.state).join() === qs;
+    });
+    check('save: faded corpses stay gone', () => {
+      G.entities.filter((e) => e.team === 'bandit').forEach((e) => { e.remove = true; });
+      step(2);   // main listeden siler
+      const inList = G.entities.filter((e) => e.team === 'bandit').length;
+      const gone = LV.Save.serialize(G).sections.entities.filter((r) => r.gone && /^bandit/.test(r.k)).length;
+      R.info.fadedGone = { inList, gone };
+      return inList === 0 && gone >= 8;
+    });
+    check('save: v1 save migrates to progress XP', () => {
+      const d = JSON.parse(JSON.stringify(LV.Save.read('1')));
+      d.v = 1; delete d.sections.progress;
+      const hp0 = d.sections.player.stats.maxHp;
+      d.sections.quests.list.forEach((q) => { q.state = 'done'; });
+      d.sections.quests.obelisks = [1, 1, 1, 1, 1]; d.sections.quests.awakened = true;
+      window.localStorage.setItem('lv.save.3', JSON.stringify(d));
+      const raw = LV.Save.read('3');
+      const ok = LV.Save.apply(G, raw); step(2);
+      P().invuln = 0;
+      const P2 = G.progress;
+      R.info.migrated = { level: P2.level, xp: P2.xp, points: P2.points, maxHp: P().maxHp, hp0 };
+      LV.Save.remove('3');
+      return ok && P2.level >= 6 && P2.points === P2.level - 1 && P().maxHp === hp0 + 8 * (P2.level - 1);
+    });
+    check('save: list + latest', () => { const l = LV.Save.list(); return l.length === 5 && LV.Save.latest() !== null; });
+    check('save: corrupt values keep safe state (bad types, NaN-prone numbers, overflow counts, wrong section types)', () => {
+      const base = JSON.parse(JSON.stringify(LV.Save.serialize(G)));
+      const p0 = { x: P().x, y: P().y, maxHp: P().maxHp, day: G.time.day };
+      const bad = JSON.parse(JSON.stringify(base)), S = bad.sections;
+      S.player.x = 'x'; S.player.y = 1e12; S.player.stats.maxHp = -1; S.player.stats.gold = -50; S.player.stats.mana = null;
+      S.time.day = -3; S.time.playTime = {}; S.time.hours = 99;
+      S.inventory.items = Object.assign({}, S.inventory.items, { merhem: 1e12, yok_boyle_esya: 4 }); S.inventory.chests = 7;
+      S.progress.regions = true; S.entities = 5; S.quests = 'bozuk'; S.wildlife.terr = {}; S.wildlife.bandits = 3;
+      const ce = console.error; let errs = 0; console.error = (...a) => { errs++; ce.apply(console, a); };
+      let ok = false; try { ok = LV.Save.apply(G, bad); step(20); } finally { console.error = ce; }
+      const p = P(), W = G.world, fin = Number.isFinite;
+      const sane = fin(p.x) && fin(p.y) && p.x < W.w * T && p.y < W.h * T && p.maxHp > 0 && p.hp > 0 && p.gold >= 0 && fin(p.mana)
+        && G.time.day >= 1 && fin(G.playTime) && G.time.hours < 24 && (G.inventory.items.merhem | 0) === 999 && !G.inventory.items.yok_boyle_esya;
+      R.info.saveCorrupt = { ok, errs, sane, pos: [p.x | 0, p.y | 0], p0: [p0.x | 0, p0.y | 0], maxHp: p.maxHp, gold: p.gold, merhem: G.inventory.items.merhem, day: G.time.day };
+      LV.Save.apply(G, base); step(5); P().invuln = 0;
+      return ok && sane && errs === 0;
+    });
+
+    check('death → dead state → respawn', () => {
+      LV.Combat.applyDamage(G, P(), 99999, { source: null, kind: 'blast' });
+      step(150);
+      const dead = G.state === 'dead';
+      G.respawn(); step(5);
+      return dead && G.state === 'play' && P().hp === P().maxHp;
+    });
+
+    check('pause toggle state works', () => { G.setState('paused'); step(3); const ok = G.state === 'paused'; G.setState('play'); step(2); return ok; });
+
+    /* ---------------- P3.9 Kül ve Taç (1. parti: adım 1–3) ---------------- */
+    const SY = LV.Story, SS = () => G.story, sq = (id) => LV.Quests.get(G, id), invN = (id) => G.inventory.items[id] || 0;
+    const opts = () => Array.from(document.querySelectorAll('#hud .opt'));
+    const hasOpt = (re) => G.state === 'dialog' && opts().some((b) => re.test(b.textContent));
+    const opt = (re) => {
+      const b = opts().find((x) => re.test(x.textContent));
+      if (!b || G.state !== 'dialog') throw new Error('seçenek yok: ' + re + ' | ' + opts().map((x) => x.textContent).join(' / '));
+      b.click(); step(1);
+    };
+    const talkTo = (id) => { closeDlg(); LV.Quests.talk(G, id); step(1); };
+    let sXp = 0; G.events.on('xp', (d) => { if (d && /^quest:story_/.test(d.reason || '')) sXp += d.amount; });
+    const relock = () => SY.reset(G);
+    check('story: chain locked until the star stone quest is done', () => {
+      closeDlg(); LV.Wanted.reset(G); relock(); heal();
+      sq('starstone').state = 'active'; step(15);
+      const locked = SY.IDS.every((id) => sq(id).state === 'locked') && LV.Quests.markerFor(G, 'traveler') !== '!' && !SS().choice;
+      sq('starstone').state = 'done'; step(15);
+      const open = sq('story_muhur').state === 'available' && LV.Quests.markerFor(G, 'traveler') === '!';
+      R.info.story1 = { locked, open, s2: sq('story_mahzen').state };
+      return locked && open && sq('story_mahzen').state === 'locked';
+    });
+    check('story: camp cleared before the quest → shard waits at the camp, picked up once', () => {
+      talkTo('traveler'); opt(/Kabul et/); closeDlg(); step(15);
+      const q = sq('story_muhur'), a = SY.refs().a, lp = G.world.spawns.banditLeader;
+      const act = q.state === 'active' && !!a;
+      const near = act && U2.dist(a.x, a.y, lp.x, lp.y) < 220 && LV.Nav.walkable(a.x, a.y);
+      const tgt = act && q.target && U2.dist(q.target.x, q.target.y, a.x, a.y) < 1;
+      tp(a.x - 18, a.y); step(2);
+      const lbl = G.interactTarget === a;
+      a.onInteract(G); closeDlg(); step(15); a.onInteract(G); closeDlg(); step(2);
+      R.info.story2 = { act, near, tgt, lbl, inv: invN('tac_kara'), st: q.state, giver: q.giver };
+      return act && near && tgt && lbl && invN('tac_kara') === 1 && q.state === 'ready' && q.giver === 'blacksmith' && a.remove;
+    });
+    check('story: quest items cannot be sold, used, lost or duplicated', () => {
+      const sell = LV.Inventory.canSell('tac_kara').ok, sold = LV.Inventory.sell('borin', 'tac_kara'), used = LV.Inventory.use('tac_kara');
+      LV.Inventory.add('tac_kara', 3); LV.Inventory.add('tac_yildiz', 1); step(15);
+      const dup = invN('tac_kara') === 1 && invN('tac_yildiz') === 0;
+      delete G.inventory.items.tac_kara; step(15);
+      R.info.story3 = { sell, sold, used, dup, back: invN('tac_kara') };
+      return !sell && !sold && !used && dup && invN('tac_kara') === 1;
+    });
+    check('story: Borin reads the forge mark, reward once, chain continues', () => {
+      const g0 = P().gold, x0 = sXp;
+      talkTo('blacksmith'); opt(/salonunda/); opt(/harabelerde/); closeDlg(); step(15);
+      talkTo('blacksmith'); closeDlg(); talkTo('blacksmith'); closeDlg(); step(2);
+      R.info.story4 = { q1: sq('story_muhur').state, q2: sq('story_mahzen').state, gold: P().gold - g0, xp: sXp - x0 };
+      return sq('story_muhur').state === 'done' && sq('story_mahzen').state === 'active' && P().gold === g0 + 40 && sXp - x0 === 120 && invN('tac_kara') === 1;
+    });
+    check('story: mahzen map leads to the second shard (unsolved → puzzle entrance, solved → relic)', () => {
+      const r = SY.refs(), m = r.map, b = r.b, q = sq('story_mahzen'), sp = SPZ(); step(15);
+      const pre = PS().mahzen.solved, tPre = pre || (q.target && U2.dist(q.target.x, q.target.y, sp.mahzen.vines.x, sp.mahzen.vines.y) < 1);
+      PZ.solve(G, 'mahzen'); PZ.solve(G, 'batik'); closeDlg(); step(15);
+      const tMap = q.target && U2.dist(q.target.x, q.target.y, m.x, m.y) < 1, bLocked = !b.ready(G) && !b.interactLabel;
+      const walk = LV.Nav.walkable(m.x, m.y + 30) && LV.Nav.walkable(b.x, b.y + 30);
+      tp(m.x, m.y + 30); m.onInteract(G); closeDlg(); step(15);
+      const tB = q.target && U2.dist(q.target.x, q.target.y, b.x, b.y) < 1;
+      tp(b.x, b.y + 30); b.onInteract(G); closeDlg(); step(15);
+      R.info.story5 = { pre, tPre, tMap, bLocked, walk, tB, st: q.state, giver: q.giver, inv: invN('tac_yildiz'), map: SS().mapRead };
+      return tPre && tMap && bLocked && walk && tB && q.state === 'ready' && q.giver === 'traveler' && invN('tac_yildiz') === 1 && SS().mapRead === 1;
+    });
+    check('story: Yolcu turn-in opens the choice; previews can be backed out of', () => {
+      const x0 = sXp, g0 = P().gold;
+      talkTo('traveler'); opt(/Göster/); opt(/Ne yapmam/); opt(/Vadi'nin yolu/);
+      const pv = hasOpt(/Kesin karar/) && /geri alınmaz/.test(document.querySelector('#hud').textContent);
+      opt(/daha düşüneyim/); const backed = hasOpt(/Vadi'nin yolu/); closeDlg(); step(15);
+      R.info.story6 = { pv, backed, q2: sq('story_mahzen').state, q3: sq('story_bedel').state, xp: sXp - x0, gold: P().gold - g0 };
+      return pv && backed && sq('story_mahzen').state === 'done' && sq('story_bedel').state === 'active' && !SS().choice && sXp - x0 === 150 && P().gold === g0 + 60;
+    });
+    check('story: Kral path gated by bounty and reputation, recoverable', () => {
+      const cap = SY.captainOf(G), J = G.justice;
+      J.bounty = 30; step(2); const lblB = cap.interactLabel === 'Konuş: Ödenmemiş ceza';
+      J.bounty = 0; J.rep = -40; step(2); const lbl = /Varol/.test(cap.interactLabel || '');
+      const blocked = !SY.canKral(G).ok && SY.choose(G, 'kral') === false;
+      P().gold += 500; LV.Wanted.talk(G, cap); step(1);
+      const noKral = !hasOpt(/Kral'ın yolu/);
+      let n = 0; while (!SY.canKral(G).ok && n++ < 10) opt(/Bağış/);
+      const open = hasOpt(/Kral'ın yolu/), more = SY.donate(G) === false;
+      closeDlg();
+      R.info.story7 = { lblB, lbl, blocked, noKral, n, rep: J.rep, open, more };
+      return lblB && lbl && blocked && noKral && n === 5 && J.rep === -19 && open && more;
+    });
+    check('story: choice is final, step reward once, items kept for the finale', () => {
+      const x0 = sXp, cap = SY.captainOf(G);
+      LV.Wanted.talk(G, cap); step(1); opt(/Kral'ın yolu/); opt(/Kesin karar/); closeDlg(); step(15);
+      const ok1 = SS().choice === 'kral' && sq('story_bedel').state === 'done' && sXp - x0 === 60;
+      const again = SY.choose(G, 'vadi') === false && SS().choice === 'kral';
+      step(2); LV.Wanted.talk(G, cap); step(1); const noLbl = /taç/.test(cap.interactLabel || '') && G.state === 'dialog' && !hasOpt(/Kral'ın yolu/); closeDlg();
+      talkTo('traveler'); const normal = !hasOpt(/Vadi'nin yolu/); closeDlg();
+      R.info.story8 = { ok1, again, noLbl, normal, xp: sXp - x0 };
+      return ok1 && again && noLbl && normal && invN('tac_kara') === 1 && invN('tac_yildiz') === 1;
+    });
+    check('story: save/load keeps choice, shards, rewards; old save re-derives the chain', () => {
+      const d = LV.Save.serialize(G), sec = d.sections.story;
+      const keep = JSON.parse(JSON.stringify(d));
+      relock(); LV.Save.apply(G, keep); step(15); P().invuln = 0;
+      const rt = SS().choice === 'kral' && SS().paid.story_mahzen === 1 && sq('story_bedel').state === 'done' && sq('story_muhur').state === 'done' &&
+        invN('tac_kara') === 1 && invN('tac_yildiz') === 1;
+      const old = JSON.parse(JSON.stringify(d));
+      delete old.sections.story;
+      old.sections.quests.list = old.sections.quests.list.filter((x) => !/^story_/.test(x.id));
+      delete old.sections.inventory.items.tac_kara; delete old.sections.inventory.items.tac_yildiz;
+      relock(); LV.Save.apply(G, old); step(15); P().invuln = 0;
+      const oldOk = sq('story_muhur').state === 'available' && sq('story_bedel').state === 'locked' && invN('tac_kara') === 0 && !SS().choice;
+      R.info.story9 = { sec: !!sec, rt, oldOk, q1: sq('story_muhur').state };
+      return !!sec && rt && oldOk;
+    });
+
+    /* ---------------- P3.9 Kül ve Taç (2. parti: final + üç son) ---------------- */
+    const toChoice = (c) => {
+      closeDlg(); relock(); const s = SS();
+      s.shards.a = s.shards.b = 1; s.mapRead = 1;
+      for (const id of ['story_muhur', 'story_mahzen', 'story_bedel']) s.paid[id] = 1;
+      sq('story_muhur').state = sq('story_mahzen').state = 'done'; sq('story_bedel').state = 'active';
+      G.justice.rep = 0; G.justice.bounty = 0; LV.Wanted.reset(G); step(2);
+      const ok = SY.choose(G, c); closeDlg(); step(2); return ok;
+    };
+    const STN = () => G.quests.stone;
+    const atStone = () => { const s0 = STN(); tp(s0.x, s0.y + 190); };
+    const xpTot = () => G.progress.level * 1e6 + G.progress.xp;
+    const pickups = () => G.entities.filter((e) => e.kind === 'pickup' && !e.remove).length;
+    const killWave = () => { const F = SY.fight(); if (F) for (const e of F.alive.slice()) if (!e.dead) LV.Combat.applyDamage(G, e, 9999, { source: P(), kind: 'blast' }); step(2); };
+    const runFinal = () => {
+      G.time.hours = 23; atStone(); P().invuln = 999; let n = 0;
+      while (sq('story_final').state === 'active' && n++ < 3000) { killWave(); if (G.state === 'dialog' && sq('story_final').state === 'active') closeDlg(); }
+      P().invuln = 0; return n;
+    };
+    check('story-final: unlocks after the choice; day → waits, night → controlled waves, token limits kept', () => {
+      const ch = toChoice('kral'), q = sq('story_final');
+      G.time.hours = 12; atStone(); heal(); P().invuln = 999; step(30);
+      const dayWait = q.state === 'active' && !SY.fight() && /bekle/.test(q.objectives[0].text);
+      G.time.hours = 23; step(10); const started = !!SY.fight();
+      step(150); const F = SY.fight();
+      const w1 = F && F.wave === 1 && F.alive.length === 3 && F.alive.every((e) => e.oath && e.xpValue === 0 && e.noLoot && e.respawned);
+      let maxM = 0, maxR = 0, wMax = 0;
+      for (let i = 0; i < 360; i++) { step(1); maxM = Math.max(maxM, LV.Combat.tokens('melee')); maxR = Math.max(maxR, LV.Combat.tokens('ranged')); wMax = Math.max(wMax, SY.fight() ? SY.fight().wave : 0); }
+      G.time.hours = 9; step(10); const dayKeeps = !!SY.fight();
+      const props = SY.refs().props.filter((e) => e && !e.remove).length;
+      P().invuln = 0;
+      R.info.final1 = { ch, dayWait, started, w1, maxM, maxR, wMax, dayKeeps, props };
+      return ch && dayWait && started && w1 && maxM <= 2 && maxR <= 2 && wMax === 1 && dayKeeps && props === 6;
+    });
+    check('story-final: Kül Yeminlisi — ash armor eats blades, fire/impact break it; Kor Yağmuru telegraphed before it hurts', () => {
+      P().invuln = 999; const x0 = xpTot(), g0 = P().gold, pk0 = pickups();
+      killWave(); let n = 0; while (!(SY.fight() && SY.fight().boss) && n++ < 600) { step(1); if (SY.fight() && SY.fight().wave < 3 && SY.fight().alive.length) killWave(); }
+      step(60); const noReward = xpTot() === x0 && P().gold === g0 && pickups() === pk0;
+      const F = SY.fight(), b = F && F.boss;
+      if (!b) throw new Error('boss yok');
+      b.rainCD = 99; const h0 = b.hp; LV.Combat.applyDamage(G, b, 40, { source: P(), kind: 'slash' });
+      const blunt = b.armor === 1 && h0 - b.hp <= 11 && h0 - b.hp >= 9;
+      LV.Combat.applyDamage(G, b, 10, { source: P(), kind: 'impact' }); const brokeImpact = b.armor === 0 && b.stun >= 0.6;
+      const h1 = b.hp; b.stun = 0; LV.Combat.applyDamage(G, b, 40, { source: P(), kind: 'slash' }); const open = h1 - b.hp >= 39;
+      for (let i = 0; i < 540 && !b.armor; i++) step(1); const regrown = b.armor === 1;
+      LV.Combat.applyDamage(G, b, 6, { source: P(), kind: 'fire' }); const brokeFire = b.armor === 0;   // ateş topu / alev hasarı
+      for (let i = 0; i < 540 && !b.armor; i++) step(1);
+      b.burning = 1.5; step(2); const brokeBurn = b.armor === 0;                                       // yanma durumu da kırar
+      // Kor Yağmuru: göstergeden önce hasar yok, gösterge kızıl (2) ve oyuncunun yerinde
+      for (let i = 0; i < 540 && !b.armor; i++) step(1);
+      b.hp = b.maxHp; b.stun = 0; b.burning = 0; b.state = 'aggro'; b.rainCD = 0;
+      tp(b.x + 200, b.y); P().invuln = 0; heal(); P().stamina = 0;
+      let k = 0; while (!b.rain && k++ < 120) { step(1); P().hp = P().maxHp; }
+      const tg = LV.Combat.telegraphOf(b), hp0 = P().hp;
+      const tele = !!b.rain && tg && tg.shape === 'circle' && tg.danger === 2 && !tg.follow && U2.dist(tg.x, tg.y, P().x, P().y) < 40;
+      step(40); const before = P().hp === hp0;
+      for (let i = 0; i < 40; i++) { P().vx = P().vy = 0; step(1); }
+      const hurt = P().hp < hp0;
+      P().invuln = 999; for (let i = 0; i < 200 && b.rain; i++) step(1);
+      const recover = !b.rain && (b.state === 'recover' || b.state === 'aggro');
+      R.info.final2 = { noReward, blunt, brokeImpact, open, regrown, brokeFire, brokeBurn, tele, before, hurt, recover, k };
+      return noReward && blunt && brokeImpact && open && regrown && brokeFire && brokeBurn && tele && before && hurt && recover;
+    });
+    check('story-final: leaving, death and loading reset the fight; the quest survives', () => {
+      const s0 = STN(), F0 = SY.fight(), foes = F0 ? F0.alive.slice() : [];
+      tp(s0.x + 1300, s0.y); step(3);
+      const left = !SY.fight() && foes.length > 0 && foes.every((e) => e.remove) && sq('story_final').state === 'active';
+      G.time.hours = 23; atStone(); step(5); const again = !!SY.fight();
+      P().invuln = 0; LV.Combat.applyDamage(G, P(), 99999, { source: null, kind: 'blast' }); step(150);
+      const dead = G.state === 'dead' && !SY.fight(); G.respawn(); step(5);
+      const afterDeath = G.state === 'play' && sq('story_final').state === 'active';
+      G.time.hours = 23; atStone(); P().invuln = 999; step(150);
+      const live = SY.fight() ? SY.fight().alive.slice() : [];
+      const d = LV.Save.serialize(G); LV.Save.apply(G, d);                         // yükleme: dövüş kaydedilmez, eski düşmanlar silinir
+      const loaded = live.length > 0 && !SY.fight() && sq('story_final').state === 'active' && live.every((e) => e.remove) && !d.sections.entities.some((r) => /oath/.test(JSON.stringify(r)));
+      step(5);
+      P().invuln = 0;
+      R.info.final3 = { left, again, dead, afterDeath, loaded };
+      return left && again && dead && afterDeath && loaded;
+    });
+    check('story-final: Kral ending — rewards once, shards spent, banners, Yolcu leaves, free play', () => {
+      const g0 = P().gold, x0 = sXp; G.justice.rep = 0;
+      const n = runFinal(); const s = SS();
+      const dlg = G.state === 'dialog'; closeDlg(); step(2);
+      const ok = sq('story_final').state === 'done' && s.ended === 1 && s.spent === 1 && invN('tac_kara') === 0 && invN('tac_yildiz') === 0 &&
+        invN('kraliyet_berati') === 1 && P().gold === g0 + 200 && G.justice.rep === 20 && sXp - x0 === 250;
+      const fx = SY.refs().fx.filter((e) => !e.remove && e.fx === 'banner').length;
+      const gone = !G.entities.some((e) => e.type === 'npc' && e.npcId === 'traveler' && !e.remove);
+      const d = LV.Save.serialize(G); LV.Save.apply(G, d); step(15); P().invuln = 0;
+      const once = P().gold === g0 + 200 && invN('kraliyet_berati') === 1 && SY.refs().fx.filter((e) => !e.remove).length === 2 && sXp - x0 === 250;
+      for (let i = 0; i < 120; i++) step(1); const free = G.state === 'play' && !SY.fight();
+      R.info.final4 = { n, dlg, ok, fx, gone, once, free, gold: P().gold - g0, rep: G.justice.rep, xp: sXp - x0 };
+      return dlg && ok && fx === 2 && gone && once && free;
+    });
+    check('story-final: Vadi ending — mana, halka, crowned stone, Yolcu back with his own words', () => {
+      toChoice('vadi'); const m0 = P().maxMana, g0 = P().gold, lv0 = G.progress.level; G.justice.rep = 0;
+      runFinal(); closeDlg(); step(2);
+      const ok = SS().ended === 1 && invN('tac_halkasi') === 1 && P().maxMana === m0 + 30 + 5 * (G.progress.level - lv0) && P().gold === g0 && G.justice.rep === -10 && invN('kraliyet_berati') === 1;
+      const crown = SY.refs().fx.some((e) => !e.remove && e.fx === 'crown' && e.light);
+      talkTo('traveler'); const epi = G.state === 'dialog' && /Taş artık/.test(document.querySelector('#hud').textContent); closeDlg();
+      talkTo('traveler'); const once = !/Taş artık geceleri/.test(G.state === 'dialog' ? document.querySelector('#hud').textContent : ''); closeDlg();
+      R.info.final5 = { ok, crown, epi, once, mana: P().maxMana - m0 };
+      return ok && crown && epi && once;
+    });
+    check('story-final: Borin ending — sword, health, star forge; captain speaks once after', () => {
+      toChoice('borin'); const h0 = P().maxHp, lv0 = G.progress.level; G.justice.rep = 0;
+      runFinal(); closeDlg(); step(2);
+      const ok = SS().ended === 1 && invN('kul_ve_tac') === 1 && P().maxHp === h0 + 15 + 8 * (G.progress.level - lv0) && G.justice.rep === -5;
+      const forge = SY.refs().fx.some((e) => !e.remove && e.fx === 'forge');
+      const it = LV.Inventory.ITEMS, sw = it.kul_ve_tac.stats.sword / it.kul_ve_tac.stats.attackCd, axe = it.savas_baltasi.stats.sword / it.savas_baltasi.stats.attackCd;
+      const fair = sw <= 1.45 && sw > axe * 0.95;                                         // en iyi silah ama baltadan ancak biraz iyi
+      const cap = SY.captainOf(G); step(2); const lbl = cap.interactLabel === 'Konuş: Yüzbaşı Varol';
+      LV.Wanted.talk(G, cap); step(1); closeDlg(); step(2); const after = cap.interactLabel !== 'Konuş: Yüzbaşı Varol';
+      R.info.final6 = { ok, forge, sw: +sw.toFixed(2), axe: +axe.toFixed(2), lbl, after };
+      return ok && forge && fair && lbl && after;
+    });
+
+    /* ---------------- P3.10 yan görevler (1. parti) ---------------- */
+    const SD = LV.Side, SDS = () => G.side, seyisV = () => SD.seyis(G), ilg = () => SD.refs().ilgin;
+    const away = () => { const s0 = G.quests.stone; tp(s0.x, s0.y + 190); };
+    const setH = (h, n = 20) => { G.time.hours = h; step(n); };
+    const talkV = (v) => { closeDlg(); v.onInteract(G); step(1); };
+    const hudText = () => (G.state === 'dialog' ? document.querySelector('#hud').textContent : '');
+    const sdClean = () => G.wanted.level === 0 && G.justice.bounty === 0;
+    let sdXp = 0; G.events.on('xp', (d) => { if (d && /^quest:side_/.test(d.reason || '')) sdXp += d.amount; });
+    const samanTo = (stage) => {                     // kısayol: görevi istenen aşamaya getir
+      SD.reset(G); LV.Quests.accept(G, 'side_saman'); closeDlg();
+      if (stage >= 1) SDS().saman.clues = { saman: 1, yun: 1, halka: 1 };
+      if (stage >= 2) SDS().saman.seen = 1;
+      step(15);
+    };
+    check('side: Seyis offers Kül Kokan Saman only while awake; accept via dialog', () => {
+      closeDlg(); SD.reset(G); away(); heal(); setH(12, 30);
+      const v = seyisV(), day = v && v.interactLabel === 'Konuş: Seyis Hıdır (!)';
+      setH(23.5, 30); const night = v.asleep && !v.interactLabel;
+      setH(12, 30); talkV(v); opt(/Kabul et/); closeDlg(); step(15);
+      const q = sq('side_saman');
+      R.info.side1 = { day, night, st: q.state, lbl: v.interactLabel };
+      return day && night && q.state === 'active' && sdClean();
+    });
+    check('side: clues found once each, depot points to the chapel, no crime', () => {
+      const C = SD.refs().clues; let lbls = 0;
+      for (const id of ['saman', 'yun', 'halka']) {
+        const c = C[id]; tp(c.x, c.y + 26); step(2); if (c.interactLabel && G.interactTarget === c) lbls++;
+        c.onInteract(G); closeDlg(); step(2); c.onInteract(G); closeDlg();
+      }
+      keepAlive(KEEP.sevim); step(15); const q = sq('side_saman'), d = G.entities.find((e) => e.type === 'villager' && e.jobIdx === 4);
+      const dl = /lamba/.test(d.interactLabel || ''); talkV(d); const pts = /şapele/.test(hudText()); closeDlg(); step(2);
+      R.info.side2 = { lbls, prog: q.objectives[0].progress, dl, pts, after: d.interactLabel, walk: ['saman', 'yun', 'halka'].map((k) => LV.Nav.walkable(C[k].x, C[k].y)) };
+      return lbls === 3 && q.objectives[0].progress === 3 && q.objectives[0].done && dl && pts && !/lamba/.test(d.interactLabel || '') && sdClean();   // P3.10/2: Sevim'in kendi görev etiketi kalabilir
+    });
+    check('side: Ilgın keeps her night — chapel by day, stable at night, a missed night repeats', () => {
+      const P = SD.places(G), il = ilg(); away();
+      setH(14, 30); const atChapel = U2.dist(il.x, il.y, P.chapel.x, P.chapel.y) < 40 && !il.ritual;
+      setH(23, 30); const n1 = il.ritual && U2.dist(il.x, il.y, P.ring.x, P.ring.y) < 60 && !SDS().saman.seen;
+      setH(3, 30); const slept = !il.ritual && il.asleep && U2.dist(il.x, il.y, P.chapel.x, P.chapel.y) < 40;
+      setH(22.6, 30); const n2 = il.ritual;
+      tp(il.x + 120, il.y); step(15);
+      const seen = SDS().saman.seen === 1 && il.interactLabel === 'Konuş: Ilgın' && sq('side_saman').objectives[1].done;
+      R.info.side3 = { atChapel, n1, slept, n2, seen };
+      return atChapel && n1 && slept && n2 && seen;
+    });
+    check('side: Sır — İkna needs the Tolun story; Ilgın gift and Seyis reward once', () => {
+      const il = ilg(), mq = sq('story_muhur'), m0 = mq.state;
+      mq.state = 'active'; talkV(il); opt(/Burada ne/); const noIkna = !hasOpt(/İkna/); closeDlg();
+      mq.state = 'done'; talkV(il); opt(/Burada ne/); const ikna = hasOpt(/İkna/);
+      const mana0 = invN('mana_ozu'), g0 = P().gold, x0 = sdXp;
+      opt(/Sır/); closeDlg(); step(15); mq.state = m0;
+      const gift = invN('mana_ozu') === mana0 + 2 && P().gold === g0 + 30 && sq('side_saman').state === 'ready';
+      setH(12, 30); talkV(seyisV()); closeDlg(); step(15);
+      const done = sq('side_saman').state === 'done' && sdXp - x0 === 90 && !SDS().saman.horse;
+      talkV(il); closeDlg(); talkV(il); closeDlg(); step(2);
+      const once = invN('mana_ozu') === mana0 + 2 && P().gold === g0 + 30 && sdXp - x0 === 90;
+      R.info.side4 = { noIkna, ikna, gift, done, once };
+      return noIkna && ikna && gift && done && once && sdClean();
+    });
+    check('side: Teslim — reputation, Seyis gives a horse; ownership survives save/load, riding is no crime', () => {
+      samanTo(2); const r0 = G.justice.rep;
+      const ok = SD.chooseSaman(G, 'teslim'); closeDlg(); step(15);
+      const repOk = G.justice.rep === r0 + 5;
+      setH(12, 30); talkV(seyisV()); closeDlg(); step(15);
+      const key = SDS().saman.horse, h = G.entities.find((e) => e.type === 'horse' && e.saveKey === key);
+      const given = !!h && h.owned === false && sq('side_saman').state === 'done';
+      const d = LV.Save.serialize(G); if (h) h.owned = true; LV.Save.apply(G, d); step(5); P().invuln = 0;
+      const kept = !!h && h.owned === false && SDS().saman.horse === key;
+      if (h) { tp(h.x - 30, h.y); h.onInteract(G, P()); step(10); }
+      const rode = !!P().mount && sdClean(); if (P().mount) tap('KeyE'); step(5);
+      R.info.side5 = { ok, repOk, key, given, kept, rode };
+      return ok && repOk && given && kept && rode;
+    });
+    check('side: Kadehteki Arma with a cup — Borin, Mera, gift → inn discount, rewards once', () => {
+      closeDlg(); SD.reset(G); LV.Inventory.add('gumus_kadeh', 1); step(15);
+      const k = LV.Inventory.keeper(), c0 = invN('gumus_kadeh'), x0 = sdXp;
+      const avail = sq('side_kadeh').state === 'available';
+      talkV(k); opt(/Dinle/); closeDlg(); step(5);
+      talkV(k); const normal = hasOpt(/Oda tut/); closeDlg();
+      for (let i = 0; i < 3 && !SDS().kadeh.borin; i++) { talkTo('blacksmith'); closeDlg(); }
+      talkV(k); const offers = hasOpt(/Hediye/) && hasOpt(/Sat/) && hasOpt(/Sakla/) && !hasOpt(/Söyle/); opt(/Hediye/); closeDlg(); step(5);
+      talkV(k); const cheap = hasOpt(/\(18 altın\)/) && hasOpt(/\(7 altın\)/); closeDlg();
+      const g0 = P().gold; LV.Inventory.rest(G, 'hearth'); closeDlg(); const paid7 = g0 - P().gold === 7;
+      R.info.side7 = { avail, normal, borin: SDS().kadeh.borin, offers, cheap, paid7, cups: invN('gumus_kadeh') - c0, xp: sdXp - x0, st: sq('side_kadeh').state };
+      return avail && normal && offers && cheap && paid7 && invN('gumus_kadeh') === c0 - 1 && sdXp - x0 === 70 && sq('side_kadeh').state === 'done' && SDS().inn === 1;
+    });
+    check('side: Kadehteki Arma after selling every cup — fair alternative, no item created', () => {
+      closeDlg(); const ch0 = Object.assign({}, G.inventory.chests), cups = invN('gumus_kadeh');
+      delete G.inventory.items.gumus_kadeh; G.inventory.chests = {}; SD.reset(G); step(15);
+      const locked = sq('side_kadeh').state === 'locked';
+      G.inventory.chests = ch0; G.inventory.chests.nehir = 1; step(15);
+      const k = LV.Inventory.keeper(), x0 = sdXp;
+      talkV(k); opt(/Anlat/); closeDlg();
+      for (let i = 0; i < 3 && !SDS().kadeh.borin; i++) { talkTo('blacksmith'); closeDlg(); }
+      talkV(k); const only = hasOpt(/Söyle/) && !hasOpt(/Hediye/) && !hasOpt(/Sat/); opt(/Söyle/); closeDlg(); step(5);
+      const ok = sq('side_kadeh').state === 'done' && SDS().inn === 1 && invN('gumus_kadeh') === 0 && sdXp - x0 === 70 && SD.chooseKadeh(G, 'hediye') === false;
+      if (cups) G.inventory.items.gumus_kadeh = cups;
+      R.info.side8 = { locked, only, ok };
+      return locked && only && ok;
+    });
+    check('side: save mid-quest, old save without the section, dialogs follow the story ending', () => {
+      closeDlg(); SD.reset(G); LV.Quests.accept(G, 'side_saman'); closeDlg(); SDS().saman.clues = { saman: 1, yun: 1 }; step(15);
+      const d = LV.Save.serialize(G); SD.reset(G); LV.Save.apply(G, d); step(15); P().invuln = 0;
+      const C = SD.refs().clues;
+      const mid = sq('side_saman').state === 'active' && sq('side_saman').objectives[0].progress === 2 && !C.saman.interactLabel && !!C.halka.interactLabel;
+      const old = JSON.parse(JSON.stringify(d)); delete old.sections.side; old.sections.quests.list = old.sections.quests.list.filter((x) => !/^side_/.test(x.id));
+      SD.reset(G); LV.Save.apply(G, old); step(15); P().invuln = 0;
+      const oldOk = sq('side_saman').state === 'available' && !SDS().saman.choice && SDS().inn === 0;
+      // son çeşitlemeleri: Ilgın (Kral) ve Mera (Vadi)
+      const st0 = Object.assign({}, G.story); Object.assign(G.story, { ended: 1, choice: 'kral' });
+      samanTo(2); const il = ilg(); let kral = false;
+      if (il && !il.dead) { talkV(il); opt(/Burada ne/); kral = /sancak/.test(hudText()); closeDlg(); } else kral = 'ilgin yok';
+      Object.assign(G.story, { choice: 'vadi' }); SD.reset(G); LV.Inventory.add('gumus_kadeh', 1); step(15);
+      talkV(LV.Inventory.keeper()); opt(/Dinle/); closeDlg(); SDS().kadeh.borin = 1; talkV(LV.Inventory.keeper());
+      const vadi = /Taş yeniden yanıyor/.test(hudText()); closeDlg();
+      Object.assign(G.story, st0);
+      R.info.side9 = { mid, oldOk, kral, vadi };
+      return mid && oldOk && kral === true && vadi;
+    });
+    check('side: givers gone — Seyis or Ilgın dying never locks Kül Kokan Saman (son: ikisi de ölür)', () => {
+      closeDlg(); samanTo(2); const x0 = sdXp;
+      LV.Combat.applyDamage(G, seyisV(), 9999, { source: null, kind: 'blast' }); step(5);
+      const ok1 = SD.chooseSaman(G, 'ikna'); closeDlg(); step(15);
+      const d1 = sq('side_saman').state === 'done' && !!SDS().saman.horse && sdXp - x0 === 90;
+      samanTo(1); const x1 = sdXp;
+      LV.Combat.applyDamage(G, ilg(), 9999, { source: null, kind: 'blast' }); step(20);
+      const d2 = sq('side_saman').state === 'done' && SDS().saman.choice === 'yok' && sdXp - x1 === 90;
+      R.info.side6 = { ok1, d1, d2 };
+      return ok1 && d1 && d2 && sdClean();
+    });
+
+    /* ---------------- P3.10 yan görevler (2. parti) — kısayollar: tp, konum atama, applyDamage, R.lostT ---------------- */
+    const SR = () => SD.refs(), SP2 = () => SD.places2(G), zap = (e, src) => LV.Combat.applyDamage(G, e, 9999, { source: src || null, kind: 'blast' });
+    const noWolves = () => { const s = SP2().site; for (const e of G.entities) if (e.type === 'wolf' && !e.dead && Math.hypot(e.x - s.x, e.y - s.y) < 1400) { e.remove = true; e.dead = true; } heal(); };
+    const seferTo = () => { closeDlg(); keepAlive(KEEP.sevim); SD.reset(G); setH(12, 5); LV.Quests.accept(G, 'side_sefer'); step(15); };
+    const driveTo = (x, y) => { const c = SR().cart; if (P().mount !== c) { tp(c.x - 40, c.y); c.onInteract(G); step(2); } c.x = x; c.y = y; c.vx = c.vy = 0; step(15); };
+    check('side: Gümüşsu — Sevim offers, unowned cart, bridge blocked; fire/blade clears barricades, moved rocks open the road', () => {
+      closeDlg(); keepAlive(KEEP.sevim); SD.reset(G); setH(12, 30);
+      const v = SD.depot(G), lbl = v && v.interactLabel === 'Konuş: Ambarcı Sevim (!)';
+      talkV(v); opt(/Kabul et/); closeDlg(); step(15);
+      const c = SR().cart, q = sq('side_sefer'), B = SR().block;
+      tp(c.x - 40, c.y); step(2); const clabel = c.interactLabel; c.onInteract(G); step(15);
+      const rode = P().mount === c && q.objectives[0].done && sdClean();
+      const blocked = B.length === 4 && B.every((e) => !e.dead) && q.objectives[1].progress === 0;
+      LV.Combat.applyDamage(G, B[1], 9999, { source: P(), kind: 'fire' }); zap(B[2], P());
+      B[0].x -= 140; B[3].x += 140; step(15);
+      R.info.sideS1 = { lbl, clabel, owned: c.owned, rode, blocked, prog: q.objectives[1].progress, road: SDS().sefer.road, rockMass: B[0].mass };
+      return lbl && q.state === 'active' && c.owned === false && /Bin: Erzak/.test(clabel) && rode && blocked && SDS().sefer.road === 1 && q.objectives[1].done;
+    });
+    check('side: Gümüşsu ambush — fight: ambushers drop no XP/gold/loot; delivery → Sevim pays 80 once', () => {
+      const P2v = SP2(), g0 = P().gold, x0 = sdXp, pk0 = pickups(); let killXp = 0;
+      const h = (d) => { if (d && !/^quest:/.test(d.reason || '')) killXp += d.amount; }; G.events.on('xp', h);
+      driveTo(P2v.amb.x, P2v.amb.y + 160);
+      const amb = SR().amb, dlg = hasOpt(/Pay ver/) && hasOpt(/Savaş/) && hasOpt(/Fıçı/);
+      opt(/Savaş/); closeDlg(); step(5);
+      for (const e of amb || []) zap(e, P()); step(30);
+      const nothing = killXp === 0 && P().gold === g0 && pickups() === pk0;
+      G.events.off && G.events.off('xp', h);
+      const res = SDS().sefer.ambush === 1 && !SR().amb;
+      driveTo(P2v.drop.x + 40, P2v.drop.y + 30); const dl = SR().drop.interactLabel;
+      SR().drop.onInteract(G); closeDlg(); step(15);
+      setH(12, 30); talkV(SD.depot(G)); closeDlg(); step(15);
+      const paid = P().gold - g0, xp = sdXp - x0;
+      talkV(SD.depot(G)); closeDlg(); SD.deliver(G); step(5);
+      R.info.sideS2 = { n: amb && amb.length, dlg, killXp, nothing, res, dl, paid, xp, st: sq('side_sefer').state };
+      return amb && amb.length === 3 && dlg && nothing && res && /Boşalt/.test(dl || '') && paid === 80 && xp === 100 && sq('side_sefer').state === 'done' && P().gold - g0 === 80;
+    });
+    check('side: Gümüşsu toll — paying Tilki avoids the fight, pays 45; barrels path spawns throwables', () => {
+      if (P().mount) { tap('KeyE'); step(5); }
+      seferTo(); SDS().sefer.road = 1; const g0 = P().gold, P2v = SP2();
+      driveTo(P2v.amb.x, P2v.amb.y + 160); opt(/Pay ver/); closeDlg(); step(10);
+      const left = !SR().amb && SDS().sefer.ambush === 1 && SDS().sefer.choice === 'pay';
+      SD.deliver(G); closeDlg(); step(5); const early = sq('side_sefer').state;   // araba ağılda değil: yine de API teslimi pusudan sonra serbest
+      setH(12, 30); talkV(SD.depot(G)); closeDlg(); step(10);
+      const toll = P().gold - g0;
+      if (P().mount) { tap('KeyE'); step(5); }
+      seferTo(); SDS().sefer.road = 1; driveTo(P2v.amb.x, P2v.amb.y + 160); opt(/Fıçı/); closeDlg(); step(5);
+      const bar = (SR().barrels || []).filter((b) => !b.dead && b.liftable).length;
+      for (const e of SR().amb || []) zap(e, P()); step(20);
+      R.info.sideS3 = { left, early, toll, bar, choice: SDS().sefer.choice };
+      return left && toll === 45 && bar === 2 && SDS().sefer.choice === 'barrel' && SDS().sefer.ambush === 1;
+    });
+    check('side: Gümüşsu safe restart — destroyed/lost/stuck cart returns to depot, abandoned ambush resets, load restores', () => {
+      if (P().mount) { tap('KeyE'); step(5); }
+      seferTo(); const P2v = SP2(), c1 = SR().cart;
+      c1.dead = true; step(15); const c2 = SR().cart, respawn = c2 !== c1 && !c2.dead && U2.dist(c2.x, c2.y, P2v.cart.x, P2v.cart.y) < 5;
+      c2.x += 900; tp(c2.x + 1700, c2.y); R2lost(); step(15); const c3 = SR().cart, lost = c3 !== c2 && U2.dist(c3.x, c3.y, P2v.cart.x, P2v.cart.y) < 5;
+      setH(12, 30); talkV(SD.depot(G)); opt(/Yeni araba/); closeDlg(); step(5); const c4 = SR().cart, asked = c4 !== c3 && !c4.dead;
+      SDS().sefer.road = 1; driveTo(P2v.amb.x, P2v.amb.y + 160); const trig = !!SR().amb; closeDlg();
+      tap('KeyE'); step(3); tp(P2v.amb.x + 1500, P2v.amb.y); step(15);
+      const reset = !SR().amb && SDS().sefer.ambush === 0 && SDS().sefer.choice === null;
+      const d = LV.Save.serialize(G); LV.Save.apply(G, d); step(15); P().invuln = 0;
+      const loaded = SDS().sefer.road === 1 && SDS().sefer.ambush === 0 && !!SR().cart && U2.dist(SR().cart.x, SR().cart.y, P2v.cart.x, P2v.cart.y) < 5 && sq('side_sefer').state === 'active';
+      R.info.sideS4 = { respawn, lost, asked, trig, reset, loaded };
+      return respawn && lost && asked && trig && reset && loaded && sdClean();
+    });
+    function R2lost() { SR().lostT = SD.SEFER.lostT; }
+    const nobetTo = () => { closeDlg(); if (P().mount) { tap('KeyE'); step(3); } SD.reset(G); LV.Quests.accept(G, 'side_nobet'); step(15); };
+    check('side: Nöbetçi — offer waits behind story topics, clues, Deniz found, escort with Nav and safe recovery', () => {
+      closeDlg(); keepAlive(KEEP.cap); SD.reset(G); step(15); noWolves();
+      const cap = SD.captain(G), side = LV.Side.guardLabel(G, cap), story = LV.Story.guardLabel(G, cap), shown = LV.Wanted.guardLabel(G, cap);
+      const order = story ? shown === story : shown === side;
+      if (story) { SD.guardTalk(G, cap, null); } else { cap.onInteract(G); step(1); }
+      opt(/Kabul et/); closeDlg(); step(15);
+      const q = sq('side_nobet'), C = SR().nclues;
+      for (const k of ['mizrak', 'kan', 'fener']) { tp(C[k].x, C[k].y + 24); step(2); C[k].onInteract(G); closeDlg(); }
+      step(15); const clues = q.objectives[0].progress === 3;
+      const d = SR().deniz; tp(d.x + 40, d.y); step(3); const dl = d.interactLabel;
+      talkV(d); opt(/Eşlik et/); closeDlg(); step(5);
+      const wolves = (SR().wolves || []).filter((w) => !w.dead && w.prey === d && w.xpValue === 0).length;
+      for (const w of SR().wolves || []) { w.remove = true; w.dead = true; }
+      const fx = d.x, fy = d.y; tp(d.x + 260, d.y); const d0 = U2.dist(d.x, d.y, P().x, P().y); step(150); const d1 = U2.dist(d.x, d.y, P().x, P().y);
+      // kurtarma (D2): oyuncunun Deniz tarafında, aynı yürünür bölgede, kayıp eşiğinin içinde ve kamera dışında (görünür ışınlanma yok)
+      const r0 = SR().recovered || 0, v0 = SR().recoveredSeen || 0; tp(d.x + 900, d.y + 40); step(4);
+      const rd = U2.dist(d.x, d.y, P().x, P().y);
+      const dz0 = { mode: d.mode, down: !!d.downed, stun: +(d.stun || 0).toFixed(2), burn: +(d.burning || 0).toFixed(1), hp: Math.round(d.hp), esc: SDS().nobet.escort,
+        wolvesNear: G.entities.filter((e) => e.type === 'wolf' && !e.dead && Math.hypot(e.x - d.x, e.y - d.y) < 400).map((e) => e.state).join(',') };
+      const rec = (SR().recovered || 0) > r0 && rd < SD.NOBET.lostR - 30 && NV.regionOf(d.x, d.y) === NV.regionOf(P().x, P().y) && (SR().recoveredSeen || 0) === v0;
+      const s0 = JSON.parse(JSON.stringify(LV.Save.serialize(G))); LV.Save.apply(G, s0); step(15); P().invuln = 0;
+      const d2 = SR().deniz, back = SDS().nobet.escort === 0 && SDS().nobet.found === 1 && d2 && U2.dist(d2.x, d2.y, SP2().site.x, SP2().site.y) < 5 && d2.mode === 'wait';
+      R.info.sideN1 = { order, side, story, shown, st: q.state, clues, dl, wolves, d0: d0 | 0, d1: d1 | 0, rec, rd: rd | 0, seen: (SR().recoveredSeen || 0) - v0, back, dz: dz0 };
+      return order && q.state === 'active' && clues && dl === 'Konuş: Deniz' && wolves === 2 && d1 < d0 - 80 && rec && back && sdClean();
+    });
+    check('side: Deniz never dies — downed by wolves, merhem or wrapping revives; player hits do nothing, no crime', () => {
+      // k-2: sargıdan sonra can 35 → 19 (başka kaynaktan hasar). Önceki testlerin yayılan yangınını bekle; iz: yanma/yakın düşman (wrapEnv)
+      let fw = 0; for (; fw < 1500 && LV.Elements.stats(G).fireCells > 0; fw += 30) step(30);
+      noWolves();
+      const d = SR().deniz, W = LV.Wildlife.Animal ? new LV.Wildlife.Animal('wolf', d.x + 30, d.y, { x: d.x, y: d.y, r: 100 }) : null;
+      tp(d.x + 40, d.y); step(2);
+      LV.Combat.applyDamage(G, d, 9999, { source: W, kind: 'slash' }); step(2);
+      const down = d.downed && !d.dead && d.hp === 1, ml = /Merhem/.test(d.interactLabel || '');
+      const m0 = invN('merhem'); if (!m0) LV.Inventory.add('merhem', 1); const m1 = invN('merhem');
+      talkV(d); step(2); const med = !d.downed && invN('merhem') === m1 - 1 && d.hp >= 60;
+      LV.Combat.applyDamage(G, d, 9999, { source: W, kind: 'slash' }); step(2);
+      const keep = invN('merhem'); delete G.inventory.items.merhem; step(2);
+      noWolves(); P().invuln = 99;   // test yalıtımı: inin yeniden doğan kurtları sargıyı (tasarım gereği) keser
+      const wl = /Yarasını sar/.test(d.interactLabel || ''); talkV(d); step(Math.ceil(SD.NOBET.wrapT * 60) + 10); P().invuln = 0;
+      const wrap = !d.downed && d.hp >= 35;
+      const wrapEnv = { fw, burn: +(d.burning || 0).toFixed(2), downed: d.downed, foes: G.entities.filter((e) => (e.wild || e.team === 'bandit') && !e.dead && !e.remove && Math.hypot(e.x - d.x, e.y - d.y) < 400).map((e) => (e.sp || e.type) + ':' + Math.round(Math.hypot(e.x - d.x, e.y - d.y))).join(','), pd: Math.round(Math.hypot(P().x - d.x, P().y - d.y)) };
+      if (keep) G.inventory.items.merhem = keep;
+      const hp0 = d.hp, hit = LV.Combat.applyDamage(G, d, 20, { source: P(), kind: 'slash' });
+      R.info.sideN2 = { down, ml, med, wl, wrap, hit, hp: d.hp, wrapEnv };
+      return down && ml && med && wl && wrap && hit === false && d.hp === hp0 && sdClean();
+    });
+    check('side: Nöbetçi report — confession, rep gate for intercession, lie gives the cloak once, truth +5 rep', () => {
+      noWolves(); keepAlive(KEEP.cap); heal();
+      R.info.sideN3st = { st: G.state, hp: P().hp | 0, down: SR().deniz && SR().deniz.downed, mode: SR().deniz && SR().deniz.mode, esc: SDS().nobet.escort, q: sq('side_nobet').state };
+      const d = SR().deniz, g = SP2().gate; talkV(d); opt(/Eşlik et/); closeDlg();
+      tp(g.x + 50, g.y); d.x = g.x; d.y = g.y; step(15); const home = SDS().nobet.home === 1 && sq('side_nobet').objectives[2].done;
+      R.info.sideN3pre = { esc: SDS().nobet.escort, h: SDS().nobet.home, o2: sq('side_nobet').objectives[2].done, mode: d.mode, down: d.downed, d: [d.x | 0, d.y | 0], g: [g.x | 0, g.y | 0], same: SR().deniz === d, st: G.state };
+      tp(d.x + 40, d.y); step(2); talkV(d); const conf = /Kızıl Han/.test(hudText()); closeDlg(); step(5);
+      const cap = SD.captain(G), lbl = LV.Wanted.guardLabel(G, cap);
+      G.justice.rep = 10; cap.onInteract(G); step(1); const noMid = hasOpt(/Yalan/) && !hasOpt(/Araya gir/); closeDlg();
+      G.justice.rep = 25; cap.onInteract(G); step(1); const mid = hasOpt(/Araya gir/);
+      const g0 = P().gold, x0 = sdXp; opt(/Yalan/); closeDlg(); step(10);
+      const lie = invN('muhafiz_pelerini') === 1 && P().gold - g0 === 50 && sdXp - x0 === 100 && sq('side_nobet').state === 'done';
+      const again = SD.chooseNobet(G, 'yalan', 'captain') === false && invN('muhafiz_pelerini') === 1;
+      nobetTo(); Object.assign(SDS().nobet, { found: 1, escort: 1, home: 1, told: 1 }); G.justice.rep = 0;
+      const ok = SD.chooseNobet(G, 'dogru', 'captain'); closeDlg(); step(5);
+      const truth = ok && G.justice.rep === 5 && invN('muhafiz_pelerini') === 1;
+      R.info.sideN3 = { home, conf, lbl, noMid, mid, lie, again, truth };
+      return home && conf && /rapor/.test(lbl || '') && noMid && mid && lie && again && truth;
+    });
+    check('side: Nöbetçi without the captain — guards offer it, Deniz takes the report (son: yüzbaşı ölür)', () => {
+      closeDlg(); SD.reset(G); step(15); const cap = SD.captain(G);
+      zap(cap, null); step(5);
+      const gd = G.entities.find((e) => e.type === 'guard' && !e.dead && !e.captain && !e.reinforcement), offer = gd && /Deniz/.test(LV.Side.guardLabel(G, gd) || '');
+      if (gd) { SD.guardTalk(G, gd, null); opt(/Kabul et/); closeDlg(); step(15); }
+      Object.assign(SDS().nobet, { found: 1, escort: 1, home: 1, told: 1 }); step(15);
+      const d = SR().deniz, dl = d && d.interactLabel; if (d) { talkV(d); }
+      const viaDeniz = hasOpt(/Doğruyu/); opt(/Doğruyu/); closeDlg(); step(5);
+      R.info.sideN4 = { offer, dl, viaDeniz, st: sq('side_nobet').state };
+      return offer && dl === 'Konuş: Deniz' && viaDeniz && sq('side_nobet').state === 'done' && sdClean();
+    });
+
+    /* ---------------- P3.11 keşif (1. parti) — kısayollar: tp, readNote/openJournal doğrudan ---------------- */
+    const EX = LV.Explore, EXS = () => G.explore;
+    let exXp = 0; G.events.on('xp', (d) => { if (d && /^(lore|place):/.test(d.reason || '')) exXp += d.amount; });
+    check('explore: 8 notes in the world, first read pays 15 XP once, re-read is free', () => {
+      closeDlg(); EX.reset(G); step(5);
+      const N = EX.refs().notes, ids = Object.keys(N), x0 = exXp;
+      const walk = ids.every((k) => LV.Nav.walkable(N[k].x, N[k].y));
+      const n = N.kamp; tp(n.x, n.y + 22); step(2); const lbl = G.interactTarget === n && /^Oku:/.test(n.interactLabel || '');
+      n.onInteract(G); const txt = /hesap|Doruk/.test(hudText()); closeDlg(); step(2);
+      const again = /^Yeniden oku/.test(n.interactLabel || ''); n.onInteract(G); closeDlg();
+      R.info.ex1 = { n: ids.length, walk, lbl, txt, again, xp: exXp - x0 };
+      return ids.length === 8 && walk && lbl && txt && again && exXp - x0 === 15 && EXS().notes.kamp === 1;
+    });
+    check('explore: Not Defteri — one copy, unsellable, lists only read notes, hides where the rest are', () => {
+      const I = G.inventory.items, b0 = I.not_defteri;
+      I.not_defteri = 3; step(20); const dup = I.not_defteri === 1;
+      delete I.not_defteri; step(20); const back = I.not_defteri === 1;
+      const sell = LV.Inventory.canSell('not_defteri');
+      EX.openJournal(G); const t = hudText(), titles = EX.NOTES.filter((n) => !EXS().notes[n.id]).some((n) => t.indexOf(n.title) >= 0);
+      const cnt = /Notlar: 1\/8/.test(t), lists = hasOpt(/Yırtık hesap/); opt(/Yırtık hesap/); const reread = /kâhya/i.test(hudText()); closeDlg();
+      R.info.ex2 = { b0, dup, back, sell: sell.ok, cnt, lists, titles, reread };
+      return dup && back && sell.ok === false && cnt && lists && !titles && reread;
+    });
+    check('explore: 6 places found by walking near them, 20 XP once each; far away finds nothing', () => {
+      EX.reset(G); step(5); const Pl = EX.refs().places, x0 = exXp;
+      const far = (() => { const p = Pl.kule; tp(p.x + 600, p.y + 600); step(20); return Object.keys(EXS().places).length === 0; })();
+      for (const k of Object.keys(Pl)) { tp(Pl[k].x + 60, Pl[k].y + 40); step(20); }
+      const all = Object.keys(EXS().places).length, xp = exXp - x0;
+      for (const k of Object.keys(Pl)) { tp(Pl[k].x + 60, Pl[k].y + 40); step(20); }
+      R.info.ex3 = { far, all, xp, again: exXp - x0 };
+      return far && all === 6 && xp === 120 && exXp - x0 === 120;
+    });
+    check('explore: save/load keeps notes and places, no second payout; old save without section works', () => {
+      closeDlg(); tp(G.world.spawns.player.x, G.world.spawns.player.y); EX.reset(G); EX.readNote(G, 'han'); closeDlg(); EX.discover(G, 'iskele'); step(5); const x0 = exXp;
+      const d = LV.Save.serialize(G); EX.reset(G); EX.readNote(G, 'tas'); closeDlg(); LV.Save.apply(G, d); step(15); P().invuln = 0;
+      const kept = EXS().notes.han === 1 && !EXS().notes.tas && EXS().places.iskele === 1;
+      EX.readNote(G, 'han'); closeDlg(); EX.discover(G, 'iskele'); step(5); const once = exXp - x0 === 15;   // yalnız 'tas' (reset sonrası ilk okuma) ödendi
+      // oyunda yükleme yeni oturuma uygulanır (pendingLoad) → önce sıfırla
+      const old = JSON.parse(JSON.stringify(d)); delete old.sections.explore; EX.reset(G); LV.Save.apply(G, old); step(15); P().invuln = 0;
+      const oldOk = Object.keys(EXS().notes).length === 0 && G.inventory.items.not_defteri === 1;
+      R.info.ex4 = { kept, once, xp: exXp - x0, oldOk };
+      return kept && once && oldOk;
+    });
+    /* P3.11/2 gizli alanlar — kısayollar: ateş için Elements.ignite (her dikene), TK yerine kayayı elle kaydırma, saat setH ile */
+    let hidXp = 0; G.events.on('xp', (d) => { if (d && /^hidden:/.test(d.reason || '')) hidXp += d.amount; });
+    const HD = () => EX.refs().hidden;
+    check('explore: fire hollow — dry thorns block the gap until burned; cache pays once', () => {
+      EX.reset(G); const H = HD().ates, I = G.inventory.items, g0 = P().gold || 0, i0 = I.iksir || 0;
+      const block = H.thorns.every((t) => t.solid && t.flammable) && /Kuru diken/.test(H.thorns[0].interactLabel);
+      const st0 = HD().ates.stones.length; tp(H.c.x + 400, H.c.y + 400); step(5);
+      for (const t of H.thorns) LV.Elements.ignite(G, t.x, t.y, P());
+      step(360); const opened = EXS().open.ates === 1 && H.thorns.every((t) => t.dead || t.remove);
+      tp(H.c.x, H.c.y + 4); step(2); const lbl = /Eski sandık/.test(H.cache.interactLabel || '');
+      EX.openCache(G, 'ates'); EX.openCache(G, 'ates'); H.cache.onInteract(G); step(2);
+      R.info.ex5 = { block, st0, opened, lbl, gold: (P().gold || 0) - g0, iks: (I.iksir || 0) - i0, xp: hidXp };
+      return block && st0 === 9 && opened && lbl && (P().gold || 0) - g0 === 70 && (I.iksir || 0) - i0 === 2 && hidXp === 25;
+    });
+    check('explore: stone hollow — heavy liftable rock; moving it opens for good, save/load does not close it', () => {
+      const H = HD().tas, rk = H.rock;
+      const heavy = rk.liftable && rk.mass >= 60 && EXS().open.tas !== 1;
+      rk.x += 90; step(20); const opened = EXS().open.tas === 1;
+      const d = LV.Save.serialize(G);
+      rk.x = H.rockAt.x; rk.y = H.rockAt.y; EX.reset(G); step(20);   // kaya yerine döndü, durum sıfır: yükleme açmalı
+      const closedNow = EXS().open.tas !== 1;
+      LV.Save.apply(G, d); step(15); P().invuln = 0;
+      const away = Math.hypot(rk.x - H.rockAt.x, rk.y - H.rockAt.y), ates = EXS().open.ates === 1 && HD().ates.thorns.every((t) => t.remove || t.dead);
+      R.info.ex6 = { heavy, opened, closedNow, away: away | 0, ates };
+      return heavy && opened && closedNow && EXS().open.tas === 1 && away > 45 && ates;
+    });
+    check('explore: moon vine — closed by day with a hint, opens at night and stays open by day; never traps', () => {
+      const H = HD().gece, v = H.vine; EX.reset(G);
+      setH(13); tp(H.c.x + 300, H.c.y); step(10); const day = v.solid && /Solgun sarmaşık/.test(v.interactLabel || '');
+      tp(H.c.x, H.c.y); step(5); const noTrap = EXS().open.gece === 1 && !v.solid;   // içeride kapalı kalmaz
+      EX.reset(G); step(5); tp(H.c.x + 300, H.c.y); setH(23, 10); const nightOpen = EXS().open.gece === 1 && !v.solid;
+      setH(12, 10); const stays = !v.solid;
+      R.info.ex7 = { day, noTrap, nightOpen, stays };
+      return day && noTrap && nightOpen && stays;
+    });
+    check('explore: Kronikçi Mührü — after all 8 notes, once; moon cache gold only; +25% mana regen; x1.25 only for new rewards', () => {
+      const x0 = hidXp, I = G.inventory.items, g0 = P().gold || 0; delete I[EX.SEAL]; EX.reset(G);
+      EX.openCache(G, 'gece'); EX.openCache(G, 'gece'); const cache = !I[EX.SEAL] && (P().gold || 0) - g0 === 40 && hidXp - x0 === 25;
+      const ids = EX.NOTES.map((n) => n.id);
+      for (const id of ids.slice(0, 7)) { EX.readNote(G, id); closeDlg(); }
+      const notYet = !I[EX.SEAL];
+      EX.readNote(G, ids[7]); closeDlg(); EX.readNote(G, ids[7]); closeDlg(); const one = I[EX.SEAL] === 1;
+      LV.Inventory.equip(EX.SEAL); step(2); const mr = P().mods && P().mods.manaRegen;
+      const x1 = exXp; EX.discover(G, 'kule'); const fresh = exXp - x1;   // 20 × 1.25
+      const x2 = exXp; EX.discover(G, 'kule'); EX.readNote(G, 'kamp'); closeDlg(); const replay = exXp - x2;
+      // eski kayıt uyumu: 8 not okunmuş ama mühür yok → yüklemede verilir; mühür zaten varsa ikinci kopya yok
+      LV.Inventory.unequip('charm'); step(2);
+      const d = LV.Save.serialize(G); delete d.sections.explore.paid.seal; delete d.sections.inventory.items[EX.SEAL];
+      LV.Save.apply(G, d); step(10); P().invuln = 0; const oldGets = G.inventory.items[EX.SEAL] === 1;
+      const d2 = LV.Save.serialize(G); delete d2.sections.explore.paid.seal; LV.Save.apply(G, d2); step(10); P().invuln = 0; const noDup = G.inventory.items[EX.SEAL] === 1;
+      R.info.ex8 = { cache, notYet, one, mr, fresh, replay, oldGets, noDup };
+      return cache && notYet && one && Math.abs(mr - 1.25) < 0.01 && fresh === 25 && replay === 0 && oldGets && noDup;
+    });
+
+    /* ---------------- P4.12/1 hava durumu — kısayollar: Weather.set / update(G, dt) doğrudan, Elements.ignite ---------------- */
+    const WX = LV.Weather, WS = () => G.weather;
+    // yanmaz (9×9 karo yürünür, yanıcı/su yok), kamptan ≥1600 px, kasabadan ≥300 px uzak ilk nokta — dünya tohumu sabit → deterministik
+    const safeSpot = () => {
+      const w = G.world, camp = w.zones.camp, town = w.zones.town;
+      const far = (x, y, z, m) => !z || x < z.x - m || x > z.x + z.w + m || y < z.y - m || y > z.y + z.h + m;
+      for (let ty = 20; ty < w.h - 20; ty += 2) for (let tx = 20; tx < w.w - 20; tx += 2) {
+        let ok = true;
+        for (let dy = -4; dy <= 4 && ok; dy++) for (let dx = -4; dx <= 4 && ok; dx++) if (w.isSolid(tx + dx, ty + dy) || w.isFlammable(tx + dx, ty + dy) || w.isWater(tx + dx, ty + dy)) ok = false;
+        const x = (tx + 0.5) * T, y = (ty + 0.5) * T;
+        if (ok && far(x, y, camp, 1600) && far(x, y, town, 300)) return { x, y };
+      }
+      return null;
+    };
+    // düşman haydut/vahşi hayvanları kaldır (test yalıtımı; oyuncuya bağışıklık verilmez)
+    const calmAround = (x, y, r) => { for (const e of G.entities) if (!e.dead && !e.remove && e.kind === 'actor' && (e.team === 'bandit' || e.team === 'wild') && Math.hypot(e.x - x, e.y - y) < r) { e.remove = true; e.dead = true; } };
+    const fireOut = (max) => { for (let i = 0; i < (max || 1500) && LV.Elements.stats(G).fireCells > 0; i += 30) step(30); return LV.Elements.stats(G).fireCells; };
+    check('weather: transitions ease in (no jumps), drops capped, day dim stays light', () => {
+      WX.set(G, 'clear', true); WX.set(G, 'rain');
+      WX.update(G, 1 / 60); const j1 = WS().rain;
+      WX.update(G, 1); const a1 = WS().rain;
+      for (let i = 0; i < 30; i++) WX.update(G, 1); const a30 = WS().rain;
+      WX.set(G, 'storm', true); const drops = WX.drops(G);
+      R.info.wx1 = { j1: +j1.toFixed(4), a1: +a1.toFixed(3), a30: +a30.toFixed(3), drops, max: WX.MAX_DROPS };
+      return j1 < 0.01 && a1 > 0.03 && a1 < 0.1 && Math.abs(a30 - 0.6) < 0.04 && drops <= WX.MAX_DROPS;
+    });
+    check('weather: rain damps grass fire and shortens actor burning; props, puzzles and Ash armor still burn', () => {
+      const w = G.world, DG = w.T.DRYGRASS, spots = [];
+      for (let y = 10; y < w.h - 10 && spots.length < 6; y += 3) for (let x = 10; x < w.w - 10 && spots.length < 6; x += 3) {
+        if (w.tileAt(x, y) !== DG || [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1]].some(([a, b]) => w.tileAt(x + a, y + b) !== DG)) continue;
+        if (spots.every((s) => Math.abs(s.x - x) + Math.abs(s.y - y) > 40)) spots.push({ x, y });
+      }
+      if (spots.length < 2) throw new Error('kuru ot alanı yok');
+      // Test yalıtımı (final denetimi): eskiden oyuncu spots[0] − 700 px'e ışınlanıyordu; önceki testlerin rastgele yangınlarına göre bu nokta
+      // bazen haydut kampının yanına düşüyor, hareketsiz oyuncu ~30 sn'lik bekleyişte haydutlarca öldürülüyordu (4'lü zincir hatası).
+      // Artık yanmaz, düşmansız, deterministik güvenli nokta + çevredeki düşmanlar kaldırılır. Başarı koşulları değişmedi.
+      const safe = safeSpot(); if (!safe) throw new Error('güvenli nokta yok');
+      fireOut(); calmAround(safe.x, safe.y, 1800); heal(); tp(safe.x, safe.y);
+      const burnFor = (s) => { LV.Elements.ignite(G, s.x * T + 16, s.y * T + 16, null); let peak = 0; for (let i = 0; i < 8; i++) { step(30); peak = Math.max(peak, LV.Elements.stats(G).fireCells); } return peak; };
+      // tek tutuşma rastgele erken sönebilir (iki tepe de 1) → durum başına birden çok noktanın toplamı
+      const half = Math.max(1, Math.floor(spots.length / 2)); let wetPeak = 0, dryPeak = 0;
+      WX.set(G, 'storm', true); for (const s of spots.slice(0, half)) { wetPeak += burnFor(s); fireOut(); }
+      WX.set(G, 'clear', true); for (const s of spots.slice(half, half * 2)) { dryPeak += burnFor(s); fireOut(); }
+      // canlı yanması: aynı başlangıç, yağmurda daha kısa
+      const burnTime = () => { const v = keepAlive(KEEP.sevim) || KEEP.sevim; v.x = safe.x + 90; v.y = safe.y; v.vx = v.vy = 0; v.burning = 3; v.invuln = 99; let n = 0; while (v.burning > 0 && n < 400) { step(1); n++; } v.invuln = 0; return n; };
+      WX.set(G, 'storm', true); const wetT = burnTime(); WX.set(G, 'clear', true); const dryT = burnTime();
+      // fırtınada yanıcı nesne ve Kül Zırhı
+      WX.set(G, 'storm', true); const P0 = P();
+      const bx = new LV.Elements.Barricade(P0.x + 160, P0.y); G.add(bx); step(1); LV.Elements.ignite(G, bx.x, bx.y, P0); step(60);   // bir kare: uzamsal ızgaraya girsin
+      const propLit = bx.burning > 0 || bx.remove || bx.dead;
+      const ashTry = (how) => {   // fırtınada zırhın iki giriş yolu: ateş hasarı (defend) ve yanma (update)
+        const a = G.add(new LV.Story.AshSworn(P0.x - 150, P0.y)); a.stun = 9; step(1);
+        if (how === 'hit') LV.Combat.applyDamage(G, a, 10, { source: P0, kind: 'fire' }); else a.burning = 2;
+        step(2); const br = a.armor === 0; a.remove = true; a.dead = true; step(1); return br;
+      };
+      const ashWet = { hit: ashTry('hit'), burn: ashTry('burn') }, ash = { remove: 0 };
+      const ashBroke = ashWet.hit && ashWet.burn; R.info.wxAsh = ashWet;
+      ash.remove = true; ash.dead = true; if (!bx.dead) bx.remove = true; WX.set(G, 'clear', true); fireOut();
+      R.info.wx2 = { wetPeak, dryPeak, wetT, dryT, propLit, ashBroke, pDead: P().dead, pHp: Math.round(P().hp), st: G.state };
+      return wetPeak < dryPeak && wetT < dryT && propLit && ashBroke;
+    });
+    check('weather: state survives save/load; old save without the section keeps defaults', () => {
+      WX.set(G, 'storm', true); const d = LV.Save.serialize(G);
+      WX.set(G, 'clear', true); LV.Save.apply(G, d); step(5); P().invuln = 0;
+      const kept = WS().state === 'storm' && WS().rain > 0.95;
+      const old = JSON.parse(JSON.stringify(d)); delete old.sections.weather;
+      G.weather = null; WX.init(G); LV.Save.apply(G, old); step(5); P().invuln = 0;
+      const oldOk = WS().state === 'clear' && WS().rain === 0;
+      R.info.wx3 = { kept, oldOk, sec: !!d.sections.weather };
+      return kept && oldOk;
+    });
+
+    /* ---------------- P4.12/2 müzik — başsız tarayıcıda AudioContext çalmaz: üretici ve durum mantığı saf olarak sınanır ---------------- */
+    const MU = LV.Audio.Music;
+    check('music: phrases vary, keep to the mode scale, leave silences; combat stays dense', () => {
+      const out = {};
+      for (const name of ['day', 'night', 'combat']) {
+        const L = MU.layerState(name), cfg = MU.MODES[name], pcs = new Set(cfg.scale.map((s) => (cfg.root + s) % 12));
+        let rests = 0, notes = 0, off = 0, kinds = new Set();
+        for (let i = 0; i < 96; i++) { const b = MU.genBar(L); if (b.rest) rests++; for (const e of b.ev) { kinds.add(e.kind); if (e.kind !== 'drum') { notes++; if (!pcs.has(((e.midi % 12) + 12) % 12)) off++; } } }
+        const distinct = new Set(L.sig).size;
+        out[name] = { rests, notes, off, distinct, phrases: L.phrases, kinds: [...kinds].join(',') };
+      }
+      R.info.mus1 = out;
+      return out.day.off === 0 && out.night.off === 0 && out.combat.off === 0 &&
+        out.day.rests >= 8 && out.night.rests >= 12 && out.combat.rests <= out.day.rests &&
+        out.day.distinct >= Math.min(12, out.day.phrases) * 0.8 && out.night.distinct >= Math.min(12, out.night.phrases) * 0.8 && out.combat.notes > out.day.notes;   // sig: son 12 cümle
+    });
+    check('music: combat needs 1 s of threat to start and 8 s of calm to end; short flickers do not toggle; night hysteresis', () => {
+      const S = MU.newState(), seq = [];
+      const run = (sig, secs, dark) => { for (let t = 0; t < secs; t += 0.5) seq.push(MU.pickMode(S, sig, dark || 0, 0.5)); return S.want; };
+      const flick = (() => { for (let i = 0; i < 10; i++) { run(true, 0.5); run(false, 2); } return S.want; })();   // 0,5 sn tehdit, 2 sn sükûnet ×10
+      const enter = (run(true, 0.5), S.want) === 'day' && run(true, 0.5) === 'combat';
+      const hold = run(false, 7.5) === 'combat';
+      const leave = run(false, 0.5) === 'day';
+      const ret = (run(true, 1), run(false, 3), S.want) === 'combat';   // kısa sükûnet çatışmayı kesmez
+      run(false, 8);
+      const n1 = run(false, 0.5, 0.55) === 'night', n2 = run(false, 0.5, 0.45) === 'night', n3 = run(false, 0.5, 0.35) === 'day';
+      const switches = seq.reduce((a, v, i) => a + (i && v !== seq[i - 1] ? 1 : 0), 0);
+      R.info.mus2 = { flick, enter, hold, leave, ret, n1, n2, n3, switches };
+      return flick === 'day' && enter && hold && leave && ret && n1 && n2 && n3 && switches <= 6;
+    });
+    check('music: volume buses independent; threat detection near the player only', () => {
+      const A = LV.Audio, v0 = A.volumes();
+      A.setMusicVolume(0.2); const v1 = A.volumes(); A.setSfxVolume(0.3); const v2 = A.volumes(); A.setVolume(0.9); const v3 = A.volumes();
+      A.setVolume(v0.master); A.setMusicVolume(v0.music); A.setSfxVolume(v0.sfx);
+      const indep = v1.music === 0.2 && v1.master === v0.master && v1.sfx === v0.sfx && v2.sfx === 0.3 && v2.music === 0.2 && v3.master === 0.9 && v3.music === 0.2 && v3.sfx === 0.3;
+      noWolves(); for (const e of G.entities) if (e.kind === 'actor' && e !== P() && MU && e.state && /chase|attack|aggro|hunt/.test(e.state)) e.state = 'idle';
+      const calm = !MU.hostileNear(G);
+      const b = G.add(new LV.Bandit(P().x + 300, P().y)); b.state = 'aggro'; const near = MU.hostileNear(G);
+      b.x = P().x + 1500; const far = !MU.hostileNear(G);
+      b.state = 'idle'; b.x = P().x + 300; const idle = !MU.hostileNear(G);
+      b.remove = true; b.dead = true; step(1);
+      const st = A.ready() ? A.musicStats() : null;
+      R.info.mus3 = { indep, calm, near, far, idle, ready: A.ready(), st };
+      return indep && calm && near && far && idle && (!st || st.layers === 3);
+    });
+
+    /* ---------------- P4.12/3 ayarlar + animasyonlar — kısayollar: UI.settings API, Particles.burst sayımı, Combat.shake doğrudan ---------------- */
+    const ST = LV.UI.settings;
+    check('settings: bad data → safe defaults, clamps; own storage key; survives save/load and new world data', () => {
+      const san = ST.sanitize({ master: 'x', music: 7, sfx: -1, particles: 'ultra', shake: 'yes' });
+      const sanOk = san.master === ST.DEFAULTS.master && san.music === 1 && san.sfx === 0 && san.particles === 'high' && san.shake === true;
+      localStorage.setItem(ST.KEY, '{bozuk'); const broken = ST.reload(); const brokenOk = JSON.stringify(broken) === JSON.stringify(ST.DEFAULTS);
+      ST.set('music', 0.25); ST.set('master', 0.4); ST.set('sfx', 0.7);
+      const live = LV.Audio.volumes(), applied = live.music === 0.25 && live.master === 0.4 && live.sfx === 0.7;
+      const stored = JSON.parse(localStorage.getItem(ST.KEY) || '{}'), storedOk = stored.music === 0.25 && stored.master === 0.4;
+      const d = LV.Save.serialize(G), notInSave = !JSON.stringify(d).includes('"particles"') && !('settings' in d.sections);
+      LV.Save.apply(G, d); step(5); P().invuln = 0; const afterLoad = ST.get().music === 0.25 && LV.Audio.volumes().music === 0.25;
+      const def = ST.reset(), resetOk = def.music === ST.DEFAULTS.music && LV.Audio.volumes().music === ST.DEFAULTS.music;
+      R.info.set1 = { sanOk, brokenOk, applied, storedOk, notInSave, afterLoad, resetOk };
+      return sanOk && brokenOk && applied && storedOk && notInSave && afterLoad && resetOk;
+    });
+    check('settings: particle quality scales spawns; shake can be turned off; menu keys do not reach game input', () => {
+      const alive = () => G.particles.pool.reduce((a, p) => a + (p.alive ? 1 : 0), 0);
+      const burstN = (q) => { ST.set('particles', q); for (const p of G.particles.pool) p.alive = false; LV.Particles.burst(G, P().x, P().y, 400, { life: 5 }); return alive(); };
+      const hi = burstN('high'), md = burstN('medium'), lo = burstN('low'); ST.set('particles', 'high');
+      ST.set('shake', false); LV.Combat.shake(G, 8); const off = G.camera.shake === 0;
+      ST.set('shake', true); LV.Combat.shake(G, 8); const on = G.camera.shake > 0; G.camera.shake = 0;
+      // duraklatma menüsünde kaydırıcıya '1' basmak ateş topu girdisi olmamalı; devam edince girdi temizlenir
+      LV.Input.reset(); G.setState('paused'); step(1);
+      const sl = document.querySelector('#hud .p-set input[type=range]');
+      sl.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit1', key: '1', bubbles: true }));
+      const leak = LV.Input.firePressed();
+      LV.Input.simulateKey('Digit1', true); G.setState('play'); step(1); const afterResume = LV.Input.firePressed();
+      LV.Input.simulateKey('Digit1', false); LV.Input.reset();
+      R.info.set2 = { hi, md, lo, off, on, leak, afterResume };
+      return hi === 400 && md > 170 && md < 310 && lo > 60 && lo < 190 && off && on && !leak && !afterResume;
+    });
+    check('settings: value labels never overwrite pause menu Save/Load buttons (shared data-sv attribute)', () => {
+      G.setState('paused'); step(1); const m0 = ST.get().music;
+      ST.set('music', 0.4); step(1);
+      const btn = (a) => { const b = document.querySelector('.scr-pause [data-sv="' + a + '"]'); return b ? b.textContent.trim() : null; };
+      const sv = document.querySelector('#hud .s-val[data-sv="music"]');
+      R.info.set3 = { save: btn('open-save'), load: btn('open-load'), music: sv && sv.textContent };
+      ST.set('music', m0); G.setState('play'); step(1);
+      return R.info.set3.save === 'Kaydet' && R.info.set3.load === 'Yükle' && R.info.set3.music === '40%';
+    });
+    check('audit: displaced sleeping villager walks back to bed; dead-captain stand-in is not named Varol', () => {
+      // köylü: gece yatağında; panikle 200 px itilince "geldim" sanıp sokakta uyumamalı, yatağına dönüp orada uyumalı
+      G.time.hours = 23.6; step(2);
+      const v = VIL().find((e) => e.job && e.homeP && !e.sideNpc) || VIL().find((e) => e.job);
+      const pl = v.plan(G, G.time.hours);
+      tp(pl.x + 260, pl.y + 120);                          // oyuncu yakında: tam güncelleme (LOD değil)
+      v.x = pl.x; v.y = pl.y; v.vx = v.vy = 0; NV.reset(v); v.planKey = pl.key; v.arrived = true; v.placed = true; v.lastH = G.time.hours; step(3);
+      const slept0 = v.asleep === true;
+      const off = [[200, 0], [-200, 0], [0, 200], [0, -200], [140, 140], [-140, 140], [140, -140], [-140, -140]].find(([dx, dy]) => NV.walkable(pl.x + dx, pl.y + dy) && NV.regionOf(pl.x + dx, pl.y + dy) === NV.regionOf(pl.x, pl.y)) || [100, 0];
+      v.x = pl.x + off[0]; v.y = pl.y + off[1]; NV.reset(v); step(2);
+      const woke = v.asleep === false && v.arrived === false;
+      let f = 0; for (; f < 1500 && !(v.arrived && v.asleep); f++) { P().invuln = 0; step(1); }
+      const back = Math.round(Math.hypot(v.x - pl.x, v.y - pl.y)), sleptAgain = !!(v.arrived && v.asleep);   // saat geri alınmadan önce oku
+      // yüzbaşı yerine bakan muhafız
+      const q3 = sq('story_bedel'), q3s = q3.state, ch = SS().choice; q3.state = 'active'; SS().choice = null;
+      // yüzbaşı önceki 'yüzbaşı ölür' testinde ölmüş olabilir: o zaman captainOf zaten yedek muhafızı döndürür
+      const cap = G.entities.find((e) => e.type === 'guard' && e.captain && !e.dead && !e.remove);
+      const lblCap = cap ? SY.guardLabel(G, SY.captainOf(G)) : null;
+      if (cap) cap.captain = false;
+      const alt = SY.captainOf(G), lblAlt = SY.guardLabel(G, alt);
+      SY.captainTalk(G, alt); const spk = (document.querySelector('#hud .dlg-name, #hud .speaker, #hud .dlg .name') || {}).textContent || '';
+      closeDlg(); if (cap) cap.captain = true; q3.state = q3s; SS().choice = ch; G.time.hours = 12; step(2);
+      R.info.audit = { slept0, woke, frames: f, back, asleep: sleptAgain, capAlive: !!cap, lblCap, lblAlt, spk: spk.slice(0, 30) };
+      return slept0 && woke && sleptAgain && back < 64 && (!cap || lblCap === 'Konuş: Yüzbaşı Varol (taç)') && lblAlt === 'Konuş: Muhafız (taç)' && !/Varol/.test(spk);
+    });
+    check('anim: hit reaction is draw-only; death fall keeps timer; dead foes give no extra xp/gold/kill', () => {
+      const cv = document.createElement('canvas'); cv.width = cv.height = 64; const cx = cv.getContext('2d');
+      const b = G.add(new LV.Bandit(P().x + 120, P().y)); b.stun = 9; step(1);
+      let xp = 0, kills = 0; const onXp = (d) => { xp += (d && d.amount) || 0; }, onKill = (d) => { if (d && d.target === b) kills++; };
+      G.events.on('xp', onXp); G.events.on('kill', onKill);
+      const hp0 = b.hp; LV.Combat.applyDamage(G, b, 5, { source: P(), kind: 'slash' });
+      const pos = [b.x, b.y, b.vx, b.vy, b.r, b.solid], hitDmg = hp0 - b.hp;
+      const wrapped = Object.prototype.hasOwnProperty.call(LV.Bandit.prototype, '_hitWrapped') && b.hurtTimer > 0 && typeof b._hitA === 'number';
+      b.draw(cx, G); const same = pos.join() === [b.x, b.y, b.vx, b.vy, b.r, b.solid].join();
+      LV.Combat.applyDamage(G, b, 9999, { source: P(), kind: 'slash' }); step(1);
+      const xp1 = xp, k1 = kills, g1 = P().gold;
+      b.deadT = 0.1; b.draw(cx, G); b.deadT = 0.5; b.draw(cx, G); b.deadT = 2; b.draw(cx, G);
+      for (let i = 0; i < 3; i++) LV.Combat.applyDamage(G, b, 50, { source: P(), kind: 'fire' });
+      step(30);
+      const noExtra = xp === xp1 && kills === k1 && P().gold === g1;
+      const corpseT = b.deadT > 0.3 && b.corpseLife > 0;
+      G.events.off ? (G.events.off('xp', onXp), G.events.off('kill', onKill)) : 0;
+      b.remove = true; step(1);
+      R.info.anim1 = { hitDmg, wrapped, same, k1, xp1, noExtra, corpseT, fall: LV.Entities.DEATH_FALL };
+      return hitDmg === 5 && wrapped && same && k1 === 1 && noExtra && corpseT;
+    });
+
+    // ---- P4 kapanış D1: girdi sızıntısı + binek ezilme kuralı ----
+    check('input: keys that close dialog/inventory/skills/trade/pause cast nothing; map blocks spell+click, not movement', () => {
+      R.info.d1Start = { st: G.state, dead: P().dead, hp: Math.round(P().hp), mount: !!P().mount };
+      const body = document.body;
+      const key = (code, down = true) => body.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { code, key: code, bubbles: true }));
+      const press = (code) => { key(code); key(code, false); };
+      const spent = (fn) => { LV.Input.reset(); heal(); P().fireCd = 0; step(30); const m0 = P().mana; fn(); step(20); return Math.round(m0 - P().mana); };
+      if (P().mount) { I.simulateKey('KeyE', true); step(1); I.simulateKey('KeyE', false); step(1); }
+      const r = {};
+      r.dialog = spent(() => { LV.UI.showDialog({ speaker: 'T', text: 'x', options: [{ label: 'a' }, { label: 'b' }] }); step(2); press('Digit1'); step(1); });
+      r.dialogHold = spent(() => { LV.UI.showDialog({ speaker: 'T', text: 'x', options: [{ label: 'a' }] }); step(2); key('Digit1'); step(10); key('Digit1', false); });
+      r.inv = spent(() => { press('KeyI'); step(2); press('Digit1'); press('KeyI'); });
+      r.skills = spent(() => { press('KeyK'); step(2); press('Digit1'); press('KeyK'); });
+      r.trade = spent(() => { LV.Inventory.openTrade('inn'); step(2); press('Digit1'); press('Escape'); });
+      r.pause = spent(() => { press('Escape'); step(2); press('Digit1'); press('Escape'); });
+      let mouseLeak = null, moved = 0;
+      r.map = spent(() => {
+        press('KeyM'); step(2); press('Digit1'); step(2);
+        G.canvas.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true })); mouseLeak = I.mouse.down || I.mouse.pressed;
+        window.dispatchEvent(new MouseEvent('mouseup', { button: 0, bubbles: true }));
+        key('KeyW'); step(2); moved = -I.axis().y; key('KeyW', false); press('KeyM');   // hareket girdisi oyuna ulaşıyor (konumdan bağımsız)
+      });
+      const stillOpen = LV.UI.isMapOpen() || G.state !== 'play';
+      r.play = spent(() => { press('Digit1'); });   // normal kontrol bozulmadı
+      LV.Input.reset();
+      R.info.inputLeak = Object.assign(r, { mouseLeak, moved, stillOpen });
+      return r.dialog === 0 && r.dialogHold === 0 && r.inv === 0 && r.skills === 0 && r.trade === 0 && r.pause === 0 && r.map === 0 &&
+        mouseLeak === false && moved === 1 && !stillOpen && r.play > 0;
+    });
+    check('mount: walking NPC into slow/standing mount is no trample/crime; fast hits keep damage+crime (horse, cart, supply cart)', () => {
+      const p = P(); if (p.mount) p.dismount(G, true);
+      const z = G.world.zones.town, sx = z.x + z.w / 2 + 200, sy = z.y + z.h / 2;
+      G.setState('paused');
+      const run = (make, mv, nv, Cls) => {
+        p.x = sx; p.y = sy; p.vx = p.vy = 0;
+        const mt = G.add(make(sx, sy)); mt.angle = 0; p.mountUp(G, mt);
+        const npc = G.add(new Cls(sx + mt.r + 12, sy)); npc.stun = 1;
+        G.step(1 / 60); G.step(1 / 60);
+        npc.x = mt.x + mt.r + npc.r - 3; npc.y = mt.y; npc.stun = 1;
+        mt.vx = mv; mt.vy = 0; npc.vx = -nv; npc.vy = 0;
+        const hp0 = npc.hp, b0 = G.justice.bounty;
+        G.step(1 / 60);
+        const o = { dmg: +(hp0 - npc.hp).toFixed(1), bounty: G.justice.bounty - b0 };
+        p.dismount(G, true); mt.remove = true; npc.remove = true; G.step(1 / 60);
+        LV.Wanted.reset(G); G.justice.bounty = b0; G.wanted.heat = 0;
+        return o;
+      };
+      const H = (x, y) => new LV.Horse(x, y), C = (x, y) => new LV.Cart(x, y), S = (x, y) => new LV.Side.SupplyCart(x, y);
+      const r = {
+        h50g: run(H, 50, 120, LV.Guard), h0v: run(H, 0, 200, LV.Villager), c50v: run(C, 50, 120, LV.Villager), s50g: run(S, 50, 120, LV.Guard),
+        h260g: run(H, 260, 0, LV.Guard), h260v: run(H, 260, 80, LV.Villager), c230v: run(C, 230, 0, LV.Villager), s230g: run(S, 230, 0, LV.Guard),
+      };
+      G.setState('play'); step(1);
+      R.info.trample = r;
+      const none = (o) => o.dmg === 0 && o.bounty === 0, hit = (o) => o.dmg > 8 && o.bounty > 0;
+      return none(r.h50g) && none(r.h0v) && none(r.c50v) && none(r.s50g) && hit(r.h260g) && hit(r.h260v) && hit(r.c230v) && hit(r.s230g);
+    });
+
+    R.info.finalEntities = G.entities.length;
+    R.info.passed = R.checks.filter((c) => c.ok).length + '/' + R.checks.length;
+    out();
+  }
+  setTimeout(() => { try { run(); } catch (e) { R.errors.push('harness: ' + (e.stack || e)); out(); } }, 200);
+})();
+</script>
+</body>
+</html>
